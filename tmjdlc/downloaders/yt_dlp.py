@@ -84,9 +84,19 @@ class YtDlpStreamDownloader:
                 info = downloader.extract_info(stream.stream_url, download=True)
                 prepared = Path(downloader.prepare_filename(info))
         except Exception as exc:
-            # Avoid echoing signed source URLs from third-party exception text.
+            # Keep the useful HTTP/transport diagnostic while redacting signed
+            # query strings so short-lived CDN credentials never reach Telegram.
+            import re
+
+            detail = str(exc).strip()
+            detail = re.sub(
+                r"(https?://[^\\s?'\\\"<>]+)\\?[^\\s'\\\"<>]*",
+                r"\\1?[QUERY REDACTED]",
+                detail,
+            )
+            detail = detail[:900] or "No additional downloader details were provided."
             raise RuntimeError(
-                f"Media download failed ({type(exc).__name__}). Check the worker log."
+                f"Media download failed ({type(exc).__name__}): {detail}"
             ) from None
 
         merged = prepared.with_suffix(".mp4")
