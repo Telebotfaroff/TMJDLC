@@ -431,14 +431,41 @@ def main() -> int:
             if args.quality is not None and quality_from_item(item) == args.quality
         ]
         selected = matching_quality[0] if matching_quality else (media[0] if media else None)
-        resolved_payload = {
-            "url": selected_playback_source["url"] if selected_playback_source else next(
-                (raw_url for raw_url in requests_seen if selected and redact_url(raw_url) == selected["redacted_url"]),
-                None,
+        # Prefer the final media response observed by the browser. Playback API
+        # source URLs can be intermediate endpoints (e.g. /playback/token=...)
+        # that redirect to a short-lived CDN URL. Passing the intermediate URL
+        # to yt-dlp can fail when the redirect depends on browser/session state.
+        successful_media = [
+            item for item in media
+            if isinstance(item.get("status"), int)
+            and 200 <= item["status"] < 300
+            and item.get("content_type", "").lower().split(";", 1)[0].strip() in MEDIA_TYPES
+        ]
+        selected_media = successful_media[0] if successful_media else selected
+        selected_media_url = next(
+            (
+                raw_url for raw_url in requests_seen
+                if selected_media and redact_url(raw_url) == selected_media["redacted_url"]
             ),
-            "content_type": selected_playback_source.get("content_type", "") if selected_playback_source else (selected or {}).get("content_type", ""),
-            "status": 200 if selected_playback_source else (selected or {}).get("status"),
-            "quality": selected_playback_source.get("quality") if selected_playback_source else quality_from_item(selected or {}),
+            None,
+        )
+        use_final_media_response = bool(selected_media_url and successful_media)
+        resolved_payload = {
+            "url": selected_media_url if use_final_media_response else (
+                selected_playback_source["url"] if selected_playback_source else selected_media_url
+            ),
+            "content_type": (
+                (selected_media or {}).get("content_type", "")
+                if use_final_media_response
+                else selected_playback_source.get("content_type", "") if selected_playback_source
+                else (selected_media or {}).get("content_type", "")
+            ),
+            "status": (
+                (selected_media or {}).get("status")
+                if use_final_media_response
+                else 200 if selected_playback_source else (selected_media or {}).get("status")
+            ),
+            "quality": selected_playback_source.get("quality") if selected_playback_source else quality_from_item(selected_media or {}),
             "duration_seconds": next(
                 (
                     video.get("duration")
