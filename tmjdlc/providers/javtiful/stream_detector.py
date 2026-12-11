@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -208,13 +209,25 @@ class JavtifulStreamDetector:
         # Preserve the browser's actual request context for short-lived CDN URLs.
         # In particular, some Javtiful media endpoints require the session Cookie.
         raw_headers = payload.get("headers")
-        headers = {
-            str(key): str(value)
-            for key, value in raw_headers.items()
-            if isinstance(key, str)
-            and isinstance(value, (str, int, float))
-            and key.lower() not in {"host", "content-length", "connection", "range", "if-range", "accept-encoding"}
-        } if isinstance(raw_headers, dict) else {}
+        headers: dict[str, str] = {}
+        if isinstance(raw_headers, dict):
+            for key, value in raw_headers.items():
+                if not isinstance(key, str) or not isinstance(value, (str, int, float)):
+                    continue
+                # Playwright may expose HTTP/2 pseudo-headers (for example
+                # :authority, :method and :scheme). They are protocol metadata,
+                # not ordinary HTTP headers, and requests/yt-dlp reject them.
+                # Accept only RFC token header names and omit transport-managed
+                # headers that must be generated for the downloader's request.
+                if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
+                    continue
+                if key.lower() in {
+                    "host", "content-length", "connection", "range", "if-range",
+                    "accept-encoding", "transfer-encoding", "te", "trailer",
+                    "upgrade", "proxy-connection",
+                }:
+                    continue
+                headers[key] = str(value)
         headers.setdefault("Referer", post_url)
         headers.setdefault("User-Agent", user_agent)
         duration = payload.get("duration_seconds")
