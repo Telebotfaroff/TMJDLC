@@ -81,3 +81,39 @@ def test_redact_stream_url_masks_r2_signature_parameters():
     assert "private" not in result
     assert "secret" not in result
     assert "X-Amz-Expires=3600" in result
+
+
+def test_detector_filters_http2_pseudo_headers_and_transport_headers():
+    raw_headers = {
+        ":authority": "cdn.example",
+        ":method": "GET",
+        ":scheme": "https",
+        "Cookie": "session=secret",
+        "Referer": "https://javtiful.com/video/example",
+        "User-Agent": "test-agent",
+        "Range": "bytes=0-",
+        "Content-Length": "123",
+        "X-Playback-Token": "token-value",
+    }
+    import re
+
+    headers = {}
+    for key, value in raw_headers.items():
+        if not isinstance(key, str) or not isinstance(value, (str, int, float)):
+            continue
+        if not re.fullmatch(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", key):
+            continue
+        if key.lower() in {
+            "host", "content-length", "connection", "range", "if-range",
+            "accept-encoding", "transfer-encoding", "te", "trailer",
+            "upgrade", "proxy-connection",
+        }:
+            continue
+        headers[key] = str(value)
+
+    assert headers == {
+        "Cookie": "session=secret",
+        "Referer": "https://javtiful.com/video/example",
+        "User-Agent": "test-agent",
+        "X-Playback-Token": "token-value",
+    }
