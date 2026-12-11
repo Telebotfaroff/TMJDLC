@@ -102,9 +102,28 @@ class YtDlpStreamDownloader:
         merged = prepared.with_suffix(".mp4")
         if merged.exists():
             return merged
-        if prepared.exists():
-            return prepared
-        candidates = sorted(Path(output_dir).glob(f"{filename}.*"))
+
+        candidates = [prepared] if prepared.exists() else []
+        candidates.extend(
+            candidate for candidate in sorted(Path(output_dir).glob(f"{filename}.*"))
+            if candidate not in candidates and candidate.is_file()
+        )
         if candidates:
-            return candidates[0]
+            downloaded = candidates[0]
+            # Some Javtiful CDN URLs end in .svg even though the response is
+            # video/mp4. Trust the ISO-BMFF file signature, not the URL suffix.
+            if stream.format == "mp4":
+                try:
+                    with downloaded.open("rb") as media_file:
+                        signature = media_file.read(12)
+                    is_mp4 = len(signature) >= 8 and signature[4:8] == b"ftyp"
+                except OSError:
+                    is_mp4 = False
+                if is_mp4 and downloaded.suffix.lower() != ".mp4":
+                    target = downloaded.with_suffix(".mp4")
+                    if target.exists():
+                        target = downloaded.with_name(f"{downloaded.stem}.verified.mp4")
+                    downloaded.replace(target)
+                    return target
+            return downloaded
         raise RuntimeError("yt-dlp completed without producing an output file.")
