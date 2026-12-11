@@ -46,6 +46,10 @@ Set only `GITHUB_TOKEN` in Colab. The token must have Contents: Read and write a
 
 The worker pauses new downloads when free disk falls below `TMJDLC_MIN_FREE_DISK_GB` (default 3 GiB). Set `TMJDLC_AUTO_CLEAN=false` to disable local-file cleanup.
 
+## Javtiful detection guide
+
+See [Javtiful Stream Detection and Download Guide](docs/JAVTIFUL_STREAM_DETECTION.md) for the detailed browser-capture flow, session-header handling, private stream handoff, yt-dlp download path, MP4 signature verification, troubleshooting, and maintenance checklist.
+
 ## Project architecture
 
 - Provider: Javtiful only
