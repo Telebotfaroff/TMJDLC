@@ -139,11 +139,16 @@ def main() -> int:
             if kind in {"xhr", "fetch", "media"} or any(word in path_hint for word in ("playback", "playlist", "stream", "source", "video", "master")):
                 network_events.append({"url": redact_url(url), "method": request.method, "resource_type": kind})
             if is_media_url(url) and not urlsplit(url).path.lower().endswith("/ping.m3u8"):
+                try:
+                    request_headers = request.all_headers()
+                except Exception:
+                    request_headers = {}
                 requests_seen[url] = {
                     "url": redact_url(url),
                     "redacted_url": redact_url(url),
                     "method": request.method,
                     "resource_type": request.resource_type,
+                    "request_headers": request_headers,
                     "source": "request",
                 }
 
@@ -165,10 +170,15 @@ def main() -> int:
                         "source": "response",
                     },
                 )
+                try:
+                    request_headers = response.request.all_headers()
+                except Exception:
+                    request_headers = {}
                 item.update(
                     {
                         "status": response.status,
                         "content_type": content_type,
+                        "request_headers": request_headers,
                     }
                 )
 
@@ -478,6 +488,12 @@ def main() -> int:
             "user_agent": (
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+            ),
+            # The selected response may require the same browser session as playback.
+            # This file is private runtime handoff data and must never be uploaded.
+            "headers": (
+                selected_media.get("request_headers", {})
+                if use_final_media_response and selected_media else {}
             ),
         }
         if not resolved_payload["url"]:
