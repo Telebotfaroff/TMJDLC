@@ -213,7 +213,7 @@ class JavtifulStreamDetector:
             for key, value in raw_headers.items()
             if isinstance(key, str)
             and isinstance(value, (str, int, float))
-            and key.lower() not in {"host", "content-length", "connection"}
+            and key.lower() not in {"host", "content-length", "connection", "range", "if-range", "accept-encoding"}
         } if isinstance(raw_headers, dict) else {}
         headers.setdefault("Referer", post_url)
         headers.setdefault("User-Agent", user_agent)
