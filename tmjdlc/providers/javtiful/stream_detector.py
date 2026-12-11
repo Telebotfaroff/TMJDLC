@@ -205,10 +205,18 @@ class JavtifulStreamDetector:
         label = f"{numeric_quality}p" if numeric_quality else None
 
         user_agent = str(payload.get("user_agent") or self.user_agent)
+        # Preserve the browser's actual request context for short-lived CDN URLs.
+        # In particular, some Javtiful media endpoints require the session Cookie.
+        raw_headers = payload.get("headers")
         headers = {
-            "Referer": post_url,
-            "User-Agent": user_agent,
-        }
+            str(key): str(value)
+            for key, value in raw_headers.items()
+            if isinstance(key, str)
+            and isinstance(value, (str, int, float))
+            and key.lower() not in {"host", "content-length", "connection"}
+        } if isinstance(raw_headers, dict) else {}
+        headers.setdefault("Referer", post_url)
+        headers.setdefault("User-Agent", user_agent)
         duration = payload.get("duration_seconds")
         try:
             duration_value = float(duration) if duration is not None else None
