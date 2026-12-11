@@ -1,0 +1,62 @@
+name: Javtiful Obscura stream test
+
+on:
+  workflow_dispatch:
+    inputs:
+      javtiful_url:
+        description: Javtiful video page URL
+        required: false
+        default: https://javtiful.com/video/114229/cawb-040-reducing-mosaic
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - notebooks/Javtiful_Obscura_Stream_Test.ipynb
+      - .github/workflows/obscura-javtiful-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obscura-javtiful-test
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JAVTIFUL_URL: ${{ github.event.inputs.javtiful_url || 'https://javtiful.com/video/114229/cawb-040-reducing-mosaic' }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install notebook runner
+        run: python -m pip install --upgrade pip nbconvert ipykernel
+
+      - name: Execute Obscura diagnostic notebook
+        run: |
+          jupyter nbconvert \
+            --to notebook \
+            --execute notebooks/Javtiful_Obscura_Stream_Test.ipynb \
+            --output obscura-javtiful-result.ipynb \
+            --output-dir /tmp/obscura-results \
+            --ExecutePreprocessor.timeout=900
+
+      - name: Upload diagnostic notebook
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: obscura-javtiful-diagnostics
+          path: /tmp/obscura-results/obscura-javtiful-result.ipynb
+          if-no-files-found: warn
+          retention-days: 7
