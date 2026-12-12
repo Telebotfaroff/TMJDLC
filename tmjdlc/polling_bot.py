@@ -1711,6 +1711,14 @@ def selected_batch_pages(state: dict) -> list[int]:
 async def queue_channel_batch(message, uid: int):
     if not await prompt_for_user_api_key(message, uid):
         return
+    waiting_jobs = await asyncio.to_thread(queue.queued_job_count_for_user, uid)
+    if waiting_jobs >= 5:
+        return await message.reply_text(
+            "💛 <b>Your queue is full!</b>\n\n"
+            "You've already added <b>5 videos</b> to your queue. "
+            "Please wait for some of them to finish downloading, then try again. ❤️",
+            parse_mode=ParseMode.HTML,
+        )
     state = channel_state.get(uid)
     if not state:
         return await message.edit_text("Batch session expired. Send /batch CHANNEL_URL again.")
@@ -2213,6 +2221,14 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
     uid = int(requested_by or message.from_user.id)
     if not await prompt_for_user_api_key(message, uid):
         return
+    waiting_jobs = await asyncio.to_thread(queue.queued_job_count_for_user, uid)
+    if waiting_jobs >= 5:
+        return await message.reply_text(
+            "💛 <b>Your queue is full!</b>\n\n"
+            "You've already added <b>5 videos</b> to your queue. "
+            "Please wait for some of them to finish downloading, then try again. ❤️",
+            parse_mode=ParseMode.HTML,
+        )
     async with submission_lock:
         limit = detect_global_task_limit()
         parallel = max(0, min(MAX_WORKERS, limit))
