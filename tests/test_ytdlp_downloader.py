@@ -61,7 +61,7 @@ def test_download_renames_mp4_content_with_misleading_svg_extension(tmp_path, mo
         def extract_info(self, url, download):
             assert download is True
             output_file.write_bytes(
-                b"\\x00\\x00\\x00\\x20ftypisom\\x00\\x00\\x02\\x00"
+                bytes.fromhex("000000206674797069736f6d00000200")
             )
             return {"ext": "svg"}
 
