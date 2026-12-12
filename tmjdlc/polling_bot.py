@@ -252,7 +252,7 @@ async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwar
         if time.monotonic() < _telegram_send_blocked_until:
             return None
         try:
-            result = await app.edit_message_text(
+            result = await _raw_app_edit_message_text(
                 int(chat_id), int(message_id), str(text), **kwargs
             )
             _telegram_send_last_at = time.monotonic()
@@ -263,6 +263,35 @@ async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwar
         except Exception:
             _telegram_send_last_at = time.monotonic()
             raise
+
+
+# Route every bot-client send/edit (including Message.reply_text/edit_text)
+# through the shared notification gate. Pyrogram's convenience methods call
+# these Client methods internally, so a FloodWait cannot sleep a dispatcher
+# handler for hours.
+_raw_app_edit_message_text = app.edit_message_text
+
+
+async def _guarded_app_send_message(*args, **kwargs):
+    return await send_telegram_message(*args, **kwargs)
+
+
+async def _guarded_app_edit_message_text(*args, **kwargs):
+    if len(args) >= 3:
+        chat_id, message_id, text_value, *rest = args
+        if rest:
+            kwargs.setdefault("parse_mode", rest[0])
+    else:
+        chat_id = kwargs.pop("chat_id")
+        message_id = kwargs.pop("message_id")
+        text_value = kwargs.pop("text")
+    return await edit_telegram_message(chat_id, message_id, text_value, **kwargs)
+
+
+# Install once, after preserving the raw methods used by the gate helpers.
+app.send_message = _guarded_app_send_message
+app.edit_message_text = _guarded_app_edit_message_text
+
 
 # Use the bot token for every upload. Oversized videos are split into
 # independently playable parts below TELEGRAM_MAX_FILE_BYTES before sending.
