@@ -1856,7 +1856,6 @@ async def on_start(client):
         await asyncio.to_thread(queue.set_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS))
     if not await asyncio.to_thread(queue.get_setting, "background_download", ""):
         await asyncio.to_thread(queue.set_setting, "background_download", "true")
-    if not await asyncio.to_thread(queue.get_setting, "menu_items", ""):
     global parallel
     parallel = max(1, min(MAX_WORKERS, int(await asyncio.to_thread(
         queue.get_setting, "download_concurrency", str(MAX_WORKERS)
@@ -1865,7 +1864,7 @@ async def on_start(client):
     orphaned = await asyncio.to_thread(queue.recover_orphaned_jobs, 90)
     recovered = await asyncio.to_thread(queue.recover_expired)
     log.info(
-        "GitHub-backed SQLite queue ready; orphaned active jobs=%s | expired jobs=%s",
+        "Local SQLite queue ready; orphaned active jobs=%s | expired jobs=%s",
         orphaned, recovered,
     )
     global workers
