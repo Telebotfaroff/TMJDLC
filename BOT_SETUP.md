@@ -6,7 +6,7 @@ This branch uses Telegram for the control bot and **FileNext as the only video d
 
 The control bot uses the official Telegram Bot API through `python-telegram-bot`. Only `TG_BOT_TOKEN` is required; no API ID, API hash, MTProto session, or user account is needed. The old secondary uploader credentials, helper bot tokens, GitHub token, GoFile token, and FileNext environment key are not used.
 
-Admins and the private backup-channel ID are hardcoded in `tmjdlc/polling_bot.py`. Automatic SQLite backups are sent to private channel -1005669240169 every 30 minutes and during graceful shutdown. A fresh host restores the latest pinned backup before queue initialization and worker startup. Existing non-empty databases are never overwritten. Make the bot an administrator in that channel with permission to send documents and pin messages. Compressed backups are limited to 20 MB.
+Admins and the private backup-channel ID are hardcoded in `tmjdlc/polling_bot.py`. Automatic SQLite backups are sent to private channel -1005669240169 every 5 minutes and during graceful shutdown. A fresh host restores the latest pinned backup before queue initialization and worker startup. Existing non-empty databases are never overwritten. Make the bot an administrator in that channel with permission to send documents and pin messages. Compressed backups are limited to 20 MB.
 
 ## Install
 
@@ -17,7 +17,7 @@ python -m playwright install --with-deps chromium
 python -m tmjdlc.bot
 ```
 
-The SQLite database defaults to `/content/tmjdlc.sqlite3`. Override it with `TMJDLC_DB_PATH`. The queue, settings, FileNext API keys, and upload records are local SQLite data; there is no GitHub database synchronization. Optional TMJDLC_BACKUP_INTERVAL_SECONDS changes the backup interval (default 1800 seconds; minimum 300 seconds).
+The SQLite database defaults to `/content/tmjdlc.sqlite3`. Override it with `TMJDLC_DB_PATH`. The queue, settings, FileNext API keys, and upload records are local SQLite data; there is no GitHub database synchronization. Optional TMJDLC_BACKUP_INTERVAL_SECONDS changes the backup interval (default 300 seconds (5 minutes); minimum 300 seconds).
 
 ## Add FileNext API keys
 
