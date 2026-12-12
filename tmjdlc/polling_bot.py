@@ -1051,10 +1051,6 @@ async def download_worker_loop(slot: int = 1):
                 log.warning("Download paused: free disk %.2f GiB is below %.2f GiB", free_gb, min_free_disk_gb)
                 await asyncio.sleep(max(POLL_SECONDS, 15))
                 continue
-            active_global = await asyncio.to_thread(queue.active_job_count)
-            if active_global > parallel:
-                await asyncio.sleep(UPLOAD_QUEUE_POLL_SECONDS)
-                continue
             upload_concurrency = parallel
             upload_backlog = max(0, min(2, int(await asyncio.to_thread(
                 queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)
@@ -1235,7 +1231,7 @@ async def help_cmd(client, message):
         "• /samples — choose sample screenshots with ON/OFF buttons\n\n"
         "<b>Downloads</b>\n"
         "• /search KEYWORD — search Javtiful and download a result\n• Send a Javtiful video URL directly to start a download\n"
-        "• Each user can have one active task; requests are declined when server capacity is full (up to 40 tasks, subject to RAM/storage)\n\n"
+        "• Each user can have one active task. Admin-configured global limit applies independently to downloads and FileNext uploads, subject to RAM and disk safety.\n\n"
         "<b>Admin commands</b>\n"
         "• /dl URL · /batch URL · /queue · /cancel JOB_ID · /retry JOB_ID\n"
         "• /settings · /panel · /processes · /storage · /system\n"
@@ -1460,7 +1456,7 @@ async def start_cmd(client, message):
         "1. Connect your personal FileNext API key with /setkey.\n"
         "2. Optional: send /setchannel, then forward any post from your channel. I'll detect it and verify that I can post there. Use /setchannel off to disconnect it.\n"
         "3. Send a Javtiful video URL here to start a download. Your FileNext link will be sent to this private chat and, if connected, your channel.\n\n"
-        "Each user can have one active task. Global capacity scales up to 40 tasks based on available RAM and disk.\n\n"
+        "Each user can have one active task. Admin-configured global limit applies independently to downloads and FileNext uploads, subject to RAM and disk safety.\n\n"
         "Personal commands: /setkey · /setchannel · /samples · /help"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
@@ -2196,9 +2192,10 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
                 "⏳ You already have one active task. Wait for it to finish before sending another URL."
             )
         global_active = await asyncio.to_thread(queue.active_job_count)
-        if global_active >= limit:
+        total_capacity = limit * 2
+        if global_active >= total_capacity:
             return await message.reply_text(
-                f"⚠️ All {limit} global task slots are busy. There is no waiting queue; please try again later."
+                f"⚠️ Both worker pools are at capacity ({limit} downloads + {limit} uploads). Please try again later."
             )
         display_title = video_title_from_url(url, match.group(1))
         status_body = (
@@ -2320,7 +2317,7 @@ async def text_handler(client, message):
             active_uploads = counts.get("uploading", 0)
             return await message.reply_text(
                 f"🖥 Worker Status\nDownload workers: {active_downloads}/{parallel}\n"
-                f"Upload workers: {active_uploads}/{MAX_UPLOAD_WORKERS}\nQueue polling: {POLL_SECONDS}s\n"
+                f"Upload workers: {active_uploads}/{parallel}\nQueue polling: {POLL_SECONDS}s\n"
                 f"Free disk: {shutil.disk_usage(WORK).free / 1024**3:.1f} GiB"
             )
     batch_input = channel_state.get(uid)
@@ -2736,7 +2733,7 @@ async def callback_handler(client, callback):
         await callback.answer()
         return await callback.message.edit_text(
             f"🖥 <b>Worker Status</b>\nDownload workers: {counts.get('downloading', 0)}/{parallel}\n"
-            f"FileNext uploads: {counts.get('uploading', 0)}/{MAX_UPLOAD_WORKERS}\n"
+            f"FileNext uploads: {counts.get('uploading', 0)}/{parallel}\n"
             f"Queue polling: {POLL_SECONDS}s\nFree disk: {shutil.disk_usage(WORK).free / 1024**3:.1f} GiB",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="home:show")]]),
             parse_mode=ParseMode.HTML,
