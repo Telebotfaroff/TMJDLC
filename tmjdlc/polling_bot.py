@@ -142,8 +142,8 @@ class BotAPIClient:
 app = BotAPIClient()
 
 
-# Admin/status notifications are deliberately isolated from media transfers.
-# Telegram FloodWait must never hold a download or upload worker hostage.
+# Admin/status notifications are isolated from media transfers.
+# Telegram rate limits must never hold a download or upload worker hostage.
 _raw_app_send_message = app.send_message
 _telegram_send_lock = asyncio.Lock()
 _telegram_send_last_at = 0.0
@@ -153,7 +153,7 @@ TELEGRAM_SEND_INTERVAL_SECONDS = max(
 )
 
 
-def _defer_telegram_notifications(exc: FloodWait, operation: str) -> None:
+def _defer_telegram_notifications(exc: RetryAfter, operation: str) -> None:
     """Open one shared cooldown after Telegram rate-limits a notification request."""
     global _telegram_send_blocked_until
     wait_seconds = max(1, int(getattr(exc, "retry_after", 1)))
@@ -161,7 +161,7 @@ def _defer_telegram_notifications(exc: FloodWait, operation: str) -> None:
         _telegram_send_blocked_until, time.monotonic() + wait_seconds + 1
     )
     log.warning(
-        "Telegram %s FloodWait; suppressing new notifications for %ss. "
+        "Telegram %s RetryAfter; suppressing new notifications for %ss. "
         "Download/upload workers will continue.",
         operation, wait_seconds,
     )
@@ -216,10 +216,7 @@ async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwar
             raise
 
 
-# Route every bot-client send/edit (including Message.reply_text/edit_text)
-# through the shared notification gate. Pyrogram's convenience methods call
-# these Client methods internally, so a FloodWait cannot sleep a dispatcher
-# handler for hours.
+# Route background bot-client sends and edits through the shared notification gate.
 _raw_app_edit_message_text = app.edit_message_text
 
 
@@ -1852,7 +1849,7 @@ async def register_telegram_commands(client):
         BotCommand("cancel", "Cancel a job by its ID"),
         BotCommand("retry", "Retry a failed job by its ID"),
     ]
-    await client.set_bot_commands(commands)
+    await client.set_my_commands(commands)
     log.info("Telegram command menu registered | commands=%s", len(commands))
 
 
