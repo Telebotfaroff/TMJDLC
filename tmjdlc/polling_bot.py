@@ -265,7 +265,8 @@ async def _heartbeat(job_id: int, identity: str, lost: asyncio.Event, stop: asyn
 
 
 
-async def status_edit(chat_id: int | None, message_id: int | None, text: str) -> None:
+async def status_edit(chat_id: int | None, message_id: int | None, text: str,
+                      cancel_job_id: int | None = None) -> None:
     """Best-effort, serialized edit for a job's Telegram status message.
 
     Notification failures must never fail or requeue a media job.
@@ -279,6 +280,12 @@ async def status_edit(chat_id: int | None, message_id: int | None, text: str) ->
             await edit_telegram_message(
                 key[0], key[1], str(text), parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
+                reply_markup=(
+                    InlineKeyboardMarkup([[
+                        InlineKeyboardButton("🛑 Cancel Task",
+                                             callback_data=f"progress:cancel:{int(cancel_job_id)}")
+                    ]]) if cancel_job_id is not None else None
+                ),
             )
         except Exception as exc:
             message = str(exc).lower()
@@ -363,15 +370,15 @@ def _progress_text(stage: str, video_id: str, title: str, percent: int,
     heading = "DOWNLOADING" if is_download else "UPLOADING"
     emoji = "⬇️" if is_download else "☁️"
     body = (
-        f"{emoji} <b>{heading}</b> · <code>#{html.escape(str(video_id))}</code>\\n"
-        f"🎬 <b>{html.escape(str(title))}</b>\\n"
-        f"<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
-        f"<code>{_progress_bar(value, 12)}</code> <b>{value}%</b>\\n"
-        f"📦 <b>{_fmt_bytes(done)}</b> / {_fmt_bytes(total)}\\n"
+        f"{emoji} <b>{heading}</b> · <code>#{html.escape(str(video_id))}</code>\n"
+        f"🎬 <b>{html.escape(str(title))}</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"<code>{_progress_bar(value, 12)}</code> <b>{value}%</b>\n"
+        f"📦 <b>{_fmt_bytes(done)}</b> / {_fmt_bytes(total)}\n"
         f"⚡ <b>{_fmt_speed(speed)}</b>   ⏳ {_fmt_eta(eta)}"
     )
     if attempt is not None:
-        body += f"\\n🔁 Attempt <b>{int(attempt)}</b>"
+        body += f"\n🔁 Attempt <b>{int(attempt)}</b>"
     return body
 
 def _cleanup_completed_job_sync(path: Path) -> bool:
@@ -464,7 +471,7 @@ async def download_job(job: dict, identity: str):
                             data.get("speed"), data.get("eta"), int(job["attempts"])
                         )
                         asyncio.run_coroutine_threadsafe(
-                            status_edit(chat_id, message_id, notice), loop
+                            status_edit(chat_id, message_id, notice, cancel_job_id=jid), loop
                         )
 
             path = await asyncio.to_thread(
@@ -609,7 +616,9 @@ async def process_job(job: dict, identity: str):
                             "Download", vid, title, percent, done, total,
                             data.get("speed"), data.get("eta"), int(job["attempts"])
                         )
-                        asyncio.run_coroutine_threadsafe(status_edit(chat_id, message_id, notice_text), loop)
+                        asyncio.run_coroutine_threadsafe(
+                            status_edit(chat_id, message_id, notice_text, cancel_job_id=jid), loop
+                        )
 
             path = await asyncio.to_thread(
                 lambda: JavtifulProvider(max_attempts=2).download(
@@ -692,7 +701,9 @@ async def process_job(job: dict, identity: str):
                         "Upload", vid, title, percent, done, total,
                         speed=speed, eta=eta,
                     )
-                    asyncio.run_coroutine_threadsafe(status_edit(chat_id, message_id, notice_text), loop)
+                    asyncio.run_coroutine_threadsafe(
+                            status_edit(chat_id, message_id, notice_text, cancel_job_id=jid), loop
+                        )
 
             receipt = await asyncio.to_thread(
                 filenext_upload_file, queue, path, on_progress=upload_progress
@@ -1720,6 +1731,23 @@ async def callback_handler(client, callback):
     if uid not in ADMINS:
         return await callback.answer("Not authorized.", show_alert=True)
     data = callback.data or ""
+    if data.startswith("progress:cancel:"):
+        try:
+            job_id = int(data.rsplit(":", 1)[-1])
+        except ValueError:
+            return await callback.answer("Invalid job ID.", show_alert=True)
+        result = await asyncio.to_thread(queue.request_cancel, job_id)
+        if result is None:
+            return await callback.answer("This task is no longer cancellable.", show_alert=True)
+        await callback.answer(
+            "🛑 Task cancelled." if result == "cancelled"
+            else "🛑 Cancellation requested; the active transfer is stopping."
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
     global parallel
     if data.startswith("settings:section:"):
         section = data.rsplit(":", 1)[-1]
@@ -2275,7 +2303,7 @@ for command, handler in command_routes:
     ))
 application.add_handler(CallbackQueryHandler(
     _dispatch_callback,
-    pattern=r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:)",
+    pattern=r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
 ))
 application.add_handler(MessageHandler(
     filters.TEXT & filters.ChatType.PRIVATE & ~filters.COMMAND,
