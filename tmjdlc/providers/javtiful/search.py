@@ -104,3 +104,36 @@ class JavtifulSearchScraper:
         )
         response.raise_for_status()
         return parse_search_results(response.text, response.url, current_page=int(page))
+
+def fetch_thumbnail_bytes(url: str, *, timeout: int = 20, max_bytes: int = 8 * 1024 * 1024) -> bytes:
+    """Download and validate a Javtiful result thumbnail before sending it to Telegram."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Invalid thumbnail URL.")
+    response = requests.get(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36",
+            "Referer": BASE_URL + "/",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        },
+        timeout=timeout,
+        stream=True,
+    )
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    if not content_type.startswith("image/"):
+        raise ValueError(f"Thumbnail response is not an image ({content_type or 'unknown content type'}).")
+    content_length = response.headers.get("Content-Length")
+    if content_length and int(content_length) > max_bytes:
+        raise ValueError("Thumbnail exceeds the 8 MiB limit.")
+    chunks = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        chunks.extend(chunk)
+        if len(chunks) > max_bytes:
+            raise ValueError("Thumbnail exceeds the 8 MiB limit.")
+    if not chunks:
+        raise ValueError("Thumbnail response was empty.")
+    return bytes(chunks)
