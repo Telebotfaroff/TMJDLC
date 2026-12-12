@@ -306,6 +306,84 @@ async def refresh_live_dashboard(chat_id: int) -> None:
     return None
 
 
+
+def _fmt_bytes(value) -> str:
+    """Format a byte count for concise Telegram status messages."""
+    if value is None:
+        return "—"
+    try:
+        amount = max(0.0, float(value))
+    except (TypeError, ValueError, OverflowError):
+        return "—"
+    units = ("B", "KiB", "MiB", "GiB", "TiB")
+    for unit in units:
+        if amount < 1024 or unit == units[-1]:
+            return f"{amount:.1f} {unit}" if unit != "B" else f"{int(amount)} B"
+        amount /= 1024
+    return f"{amount:.1f} TiB"
+
+
+def _fmt_eta(value) -> str:
+    """Format an ETA in seconds without exposing transfer speed."""
+    if value is None:
+        return "calculating…"
+    try:
+        seconds = max(0, int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return "calculating…"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {(seconds % 3600) // 60}m"
+    if seconds >= 60:
+        return f"{seconds // 60}m {seconds % 60}s"
+    return f"{seconds}s"
+
+
+def _progress_bar(percent: int, width: int = 14) -> str:
+    """Build a bounded Unicode progress bar."""
+    width = max(1, min(40, int(width)))
+    value = max(0, min(100, int(percent)))
+    filled = round(width * value / 100)
+    return "█" * filled + "░" * (width - filled)
+
+
+def _progress_text(stage: str, video_id: str, title: str, percent: int,
+                   done: int, total: int, speed=None, eta=None, attempt=None) -> str:
+    """Render a compact progress update; transfer speed is intentionally omitted."""
+    value = max(0, min(100, int(percent)))
+    body = (
+        f"{'⬇️' if stage.lower() == 'download' else '☁️'} "
+        f"<b>{html.escape(str(stage))}</b> · <code>{html.escape(str(video_id))}</code>\n"
+        f"<b>{html.escape(str(title))}</b>\n"
+        f"<code>{_progress_bar(value)}</code> <b>{value}%</b>\n"
+        f"📦 {_fmt_bytes(done)} / {_fmt_bytes(total)} · ⏳ {_fmt_eta(eta)}"
+    )
+    if attempt is not None:
+        body += f" · 🔁 {int(attempt)}"
+    return body
+
+
+def _cleanup_completed_job_sync(path: Path) -> bool:
+    """Remove only the completed media file and its downloader-owned sidecars."""
+    candidates = [path, *path.parent.glob(path.name + ".part*"),
+                  path.with_name(path.name + ".ytdl")]
+    ok = True
+    for candidate in candidates:
+        try:
+            if candidate.is_file() or candidate.is_symlink():
+                candidate.unlink(missing_ok=True)
+        except OSError:
+            ok = False
+            log.warning("Could not remove completed download artifact: %s", candidate,
+                        exc_info=True)
+    return ok
+
+
+async def cleanup_completed_job(path: Path, video_id: str) -> bool:
+    """Clean the exact completed file and known yt-dlp sidecars off the event loop."""
+    del video_id
+    return await asyncio.to_thread(_cleanup_completed_job_sync, Path(path))
+
+
 async def download_job(job: dict, identity: str):
     """Download and prepare one video, then hand it to the durable upload queue."""
     jid, vid, url = int(job["id"]), str(job["video_id"]), str(job["post_url"])
