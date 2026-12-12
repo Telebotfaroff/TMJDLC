@@ -52,6 +52,7 @@ TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
 API_ID = int(os.getenv("TG_API_ID", "0") or 0)
 API_HASH = os.getenv("TG_API_HASH", "").strip()
 ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
+BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 # Four download worker tasks are pre-created; the runtime setting activates 1–4.
 MAX_WORKERS = 4
 UPLOAD_TRANSMISSION_SLOTS = max(1, min(32, int(os.getenv("TMJDLC_UPLOAD_TRANSMISSION_SLOTS", os.getenv("TMJDLC_UPLOAD_WORKERS", "8")))))
