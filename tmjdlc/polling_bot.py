@@ -1966,7 +1966,7 @@ async def _dispatch_message(handler, update, context):
 
 async def _dispatch_callback(update, context):
     if update.callback_query:
-        await callback_handler(update.callback_query)
+        await callback_handler(context.bot, update.callback_query)
 
 
 application = ApplicationBuilder().token(TOKEN).post_init(on_start).post_stop(on_stop).build()
