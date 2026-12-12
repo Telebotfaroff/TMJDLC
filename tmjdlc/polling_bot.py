@@ -1956,7 +1956,7 @@ async def _dispatch_callback(update, context):
         await callback_handler(update.callback_query)
 
 
-application = ApplicationBuilder().token(TOKEN).post_init(on_start).post_shutdown(on_stop).build()
+application = ApplicationBuilder().token(TOKEN).post_init(on_start).post_stop(on_stop).build()
 app.bot = application.bot
 
 # Log updates first, then route commands and private text through Bot API polling.
