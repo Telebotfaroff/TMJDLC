@@ -5,8 +5,10 @@ import hashlib
 import json
 import logging
 import mimetypes
+import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 from pathlib import Path
 from typing import Callable
@@ -18,7 +20,8 @@ log = logging.getLogger("tmjdlc.filenext")
 API_BASE = "https://videonext.in/api/v1"
 ONE_REQUEST_MAX = 90 * 1024 * 1024
 MAX_PART_URLS = 100
-PART_URL_BATCH = 20
+PART_URL_BATCH = 4
+PART_UPLOAD_WORKERS = max(1, min(8, int(os.getenv('FILENEXT_PART_WORKERS', '4'))))
 MAX_PART_ATTEMPTS = 5
 _upload_lock = threading.Lock()
 
@@ -162,36 +165,75 @@ def _chunked_upload(path: Path, key: str, name: str, size: int, queue,
         if on_progress:
             on_progress(min(done_bytes, size), size)
 
-        with path.open("rb") as handle:
-            for number in range(1, part_count + 1):
-                if number in stored:
-                    continue
-                offset = (number - 1) * part_size
+        progress_lock = threading.Lock()
+        progress_done = done_bytes
+
+        def upload_part(number: int, signed_url: str) -> tuple[int, int]:
+            offset = (number - 1) * part_size
+            expected = min(part_size, size - offset)
+            with path.open("rb") as handle:
                 handle.seek(offset)
-                chunk = handle.read(min(part_size, size - offset))
-                if len(chunk) != min(part_size, size - offset):
-                    raise FileNextError(f"Local file changed while uploading part {number}.", retryable=False)
-                for attempt in range(MAX_PART_ATTEMPTS):
-                    try:
-                        if number not in urls:
-                            batch = list(range(number, min(number + PART_URL_BATCH, part_count + 1)))
-                            urls.update(_request_part_urls(upload_id, batch, auth))
-                        part_response = requests.put(urls[number], data=chunk, timeout=(30, 600))
-                        if not 200 <= part_response.status_code < 300:
-                            raise FileNextError(f"FileNext part {number} failed (HTTP {part_response.status_code}).",
-                                                status=part_response.status_code)
-                        break
-                    except (requests.RequestException, FileNextError) as exc:
-                        urls.pop(number, None)
-                        if attempt == MAX_PART_ATTEMPTS - 1:
-                            raise
-                        retry_after = 0
-                        if isinstance(exc, FileNextError) and exc.status == 429:
-                            retry_after = 2 * (attempt + 1)
-                        time.sleep(max(retry_after, min(30, 2 ** attempt)))
-                done_bytes += len(chunk)
-                if on_progress:
-                    on_progress(min(done_bytes, size), size)
+                chunk = handle.read(expected)
+            if len(chunk) != expected:
+                raise FileNextError(
+                    f"Local file changed while uploading part {number}.",
+                    retryable=False,
+                )
+
+            url = signed_url
+            for attempt in range(MAX_PART_ATTEMPTS):
+                try:
+                    part_response = requests.put(url, data=chunk, timeout=(30, 600))
+                    if not 200 <= part_response.status_code < 300:
+                        retry_after = part_response.headers.get("Retry-After", "")
+                        raise FileNextError(
+                            f"FileNext part {number} failed (HTTP {part_response.status_code}).",
+                            status=part_response.status_code,
+                        )
+                    return number, expected
+                except (requests.RequestException, FileNextError) as exc:
+                    if attempt == MAX_PART_ATTEMPTS - 1:
+                        raise
+                    retry_after = 0
+                    if isinstance(exc, FileNextError) and exc.status == 429:
+                        try:
+                            retry_after = min(60, max(0, int(retry_after or 0)))
+                        except (TypeError, ValueError):
+                            retry_after = 0
+                        retry_after = max(retry_after, 2 * (attempt + 1))
+                    time.sleep(max(retry_after, min(30, 2 ** attempt)))
+                    # Signed URLs can expire or be rejected; request a fresh URL.
+                    refreshed = _request_part_urls(upload_id, [number], auth)
+                    url = refreshed[number]
+            raise FileNextError(f"FileNext part {number} exhausted retries.")
+
+        # Upload a small bounded group at a time. This keeps memory use predictable
+        # while allowing multiple independent storage PUTs to run concurrently.
+        with ThreadPoolExecutor(max_workers=PART_UPLOAD_WORKERS) as executor:
+            for batch_start in range(1, part_count + 1, PART_URL_BATCH):
+                batch_numbers = [
+                    n for n in range(batch_start, min(batch_start + PART_URL_BATCH, part_count + 1))
+                    if n not in stored
+                ]
+                if not batch_numbers:
+                    continue
+                batch_urls = {n: urls[n] for n in batch_numbers if n in urls}
+                missing_urls = [n for n in batch_numbers if n not in batch_urls]
+                for url_start in range(0, len(missing_urls), PART_URL_BATCH):
+                    requested = missing_urls[url_start:url_start + PART_URL_BATCH]
+                    batch_urls.update(_request_part_urls(upload_id, requested, auth))
+
+                futures = [
+                    executor.submit(upload_part, number, batch_urls[number])
+                    for number in batch_numbers
+                ]
+                for future in as_completed(futures):
+                    _number, uploaded_bytes = future.result()
+                    with progress_lock:
+                        progress_done += uploaded_bytes
+                        current_done = progress_done
+                    if on_progress:
+                        on_progress(min(current_done, size), size)
 
         response = requests.post(f"{API_BASE}/uploads/{upload_id}/complete", headers=auth,
                                  timeout=(30, 300))
