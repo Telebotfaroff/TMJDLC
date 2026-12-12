@@ -62,10 +62,11 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 
 ## Runtime settings
 
-- Download workers: 1–4.
-- FileNext upload workers: 1–4.
-- Ready backlog per upload worker: 0–2.
-- Minimum free disk before pausing downloads: `TMJDLC_MIN_FREE_DISK_GB` (default 3 GiB).
+- Global task limit: automatically detected from available RAM and free disk, capped at 4 concurrent jobs.
+- RAM safety budget: reserve 2 GiB for the runtime and 2 GiB per active job.
+- Disk safety budget: reserve `TMJDLC_MIN_FREE_DISK_GB` (default 3 GiB) plus up to 2 GiB per active job.
+- Capacity is recalculated every 15 seconds and also checked before accepting each request.
+- FileNext upload workers: 1–4, independently configurable.
 - Automatic local cleanup: `TMJDLC_AUTO_CLEAN` (default true).
 
 FFmpeg and FFprobe are used for media probing and download validation.

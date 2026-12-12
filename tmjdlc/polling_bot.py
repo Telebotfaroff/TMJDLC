@@ -1076,15 +1076,18 @@ async def save_user_key_from_message(message, key: str):
     from tmjdlc.filenext import set_user_api_key, validate_api_key
     uid = int(message.from_user.id)
     valid = await asyncio.to_thread(validate_api_key, key)
-    if not valid:
-        user_key_input_state.add(uid)
-        return await message.reply_text('FileNext rejected that key. Send a valid key or CANCEL.')
-    await asyncio.to_thread(set_user_api_key, queue, uid, key)
-    user_key_input_state.discard(uid)
+    # Delete both valid and invalid key messages so secrets are not left in chat history.
     try:
         await message.delete()
     except Exception:
         pass
+    if not valid:
+        user_key_input_state.add(uid)
+        return await send_telegram_message(
+            message.chat.id, 'FileNext rejected that key. Send a valid key or CANCEL.'
+        )
+    await asyncio.to_thread(set_user_api_key, queue, uid, key)
+    user_key_input_state.discard(uid)
     await send_telegram_message(message.chat.id, 'Your personal FileNext API key is connected.')
 
 
@@ -2368,7 +2371,7 @@ async def log_update(client, message):
              message.from_user.id if message.from_user else None,
              message.chat.id if message.chat else None,
              ("[redacted]" if ((message.text or "").startswith("/addkey ")
-                               or (message.text or "").startswith("/setkey ")
+                               or (message.text or "").startswith("/setkey")
                                or (message.from_user and message.from_user.id in filenext_key_input_state)
                                or (message.from_user and message.from_user.id in user_key_input_state))
               else (message.text or "")[:120]),
