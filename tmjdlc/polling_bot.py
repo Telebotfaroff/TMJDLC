@@ -2177,12 +2177,12 @@ async def resource_monitor_loop():
             await asyncio.sleep(15)
 
 
-async def queue_single_url(message, url: str):
+async def queue_single_url(message, url: str, requested_by: int | None = None):
     global parallel
     match = VIDEO_ID.search(url)
     if not match:
         return await message.reply_text("Send a valid Javtiful video URL.")
-    uid = int(message.from_user.id)
+    uid = int(requested_by or message.from_user.id)
     from tmjdlc.filenext import get_user_api_key, get_user_channel
     user_key = await asyncio.to_thread(get_user_api_key, queue, uid)
     if not user_key:
@@ -2894,7 +2894,7 @@ async def search_callback(client, callback, uid: int, data: str):
             return await callback.answer("This result has expired. Run /search again.", show_alert=True)
         url = session["results"][index]["url"]
         await callback.answer("Starting FileNext download…")
-        return await queue_single_url(callback.message, url)
+        return await queue_single_url(callback.message, url, requested_by=uid)
     if parts[1] == "page":
         if len(parts) != 4:
             return await callback.answer("Invalid page.", show_alert=True)
