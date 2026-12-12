@@ -11,7 +11,7 @@ A Python-based Javtiful downloader with a Telegram control bot and **FileNext-on
 - FileNext API-key management inside Telegram.
 - Telegram messages are used for bot commands, controls, and progress notifications only.
 - No Telegram video uploads, no Telegram fallback, no GoFile, and no video splitting.
-- Files above FileNext's verified 2 GiB standard-upload limit fail clearly.
+- Small files use FileNext's single-request endpoint; large files use its resumable chunked-upload API (up to the documented 5 TB per file).
 - Live queue, worker, process, and storage status.
 
 ## Run
@@ -54,13 +54,14 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 
 ## FileNext delivery
 
-- Endpoint: `https://openfile.one/api/v1/upload`
+- API base: `https://videonext.in/api/v1` (older FileNext API hosts remain supported).
 - Authentication: Bearer API key.
-- Upload uses multipart form data.
+- Files up to 90 MiB use multipart `POST /v1/upload`; larger files use `POST /v1/uploads`, signed part PUTs, and `/complete`.
+- Chunked uploads resume from SQLite-persisted `upload_id` state and FileNext's uploaded-parts status; failed parts are retried individually.
 - A successful response must contain both `file_id` and `share_url`.
 - API keys are stored in the SQLite settings table and can be rotated across configured keys.
 - Upload progress is throttled in Telegram; transfer speed is not displayed.
-- Files above 2 GiB are rejected without splitting. Resumable uploads are not enabled because a verified resumable endpoint has not been found in the reference implementation.
+- Videos are never split into separate deliverables. FileNext internally stores large uploads as chunks and returns one share URL.
 
 ## Runtime settings
 
