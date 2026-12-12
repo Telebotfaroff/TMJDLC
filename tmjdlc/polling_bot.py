@@ -1689,6 +1689,58 @@ async def callback_handler(client, callback):
             "Other batches and individual jobs were not changed.",
             parse_mode=ParseMode.HTML,
         )
+    # Dashboard callbacks must be handled before the batch-session guard below.
+    # Otherwise ordinary Home buttons are incorrectly reported as expired batches.
+    if data == "home:show":
+        await callback.answer()
+        return await render_dashboard(callback.message, edit=True)
+    if data == "home:download":
+        download_state.add(uid)
+        await callback.answer("Send a Javtiful video URL.")
+        return await callback.message.edit_text(
+            "⬇️ <b>Download Video</b>\n\nSend a Javtiful video URL. Send /cancel to stop.",
+            parse_mode=ParseMode.HTML,
+        )
+    if data == "home:batch":
+        channel_state[uid] = {"awaiting": "channel_url"}
+        await callback.answer("Send a Javtiful channel URL.")
+        return await callback.message.edit_text(
+            "📚 <b>Batch Download</b>\n\nSend a Javtiful channel page URL. I'll inspect it and show the page-selection options.\n"
+            "Example: https://javtiful.com/channel/CHANNEL",
+            parse_mode=ParseMode.HTML,
+        )
+    if data == "home:queue":
+        await callback.answer()
+        return await render_queue(callback.message, edit=True)
+    if data == "home:settings":
+        await callback.answer()
+        return await settings_cmd(client, callback.message, check_access=False, edit=True)
+    if data == "home:destination":
+        await callback.answer()
+        return await destination_cmd(client, callback.message, edit=True)
+    if data == "home:storage":
+        usage = shutil.disk_usage(WORK)
+        await callback.answer()
+        return await callback.message.edit_text(
+            f"💽 <b>TMJDLC Storage</b>\nTotal: {usage.total / 1024**3:.1f} GiB\n"
+            f"Used: {usage.used / 1024**3:.1f} GiB\nFree: {usage.free / 1024**3:.1f} GiB\n"
+            f"New downloads pause below {MIN_FREE_DISK_GB:.1f} GiB free.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="home:show")]]),
+            parse_mode=ParseMode.HTML,
+        )
+    if data == "home:processes":
+        await callback.answer()
+        return await render_processes(callback.message, edit=True)
+    if data == "home:worker":
+        counts = await asyncio.to_thread(queue.counts)
+        await callback.answer()
+        return await callback.message.edit_text(
+            f"🖥 <b>Worker Status</b>\nDownload workers: {counts.get('downloading', 0)}/{parallel}\n"
+            f"FileNext uploads: {counts.get('uploading', 0)}/{MAX_UPLOAD_WORKERS}\n"
+            f"Queue polling: {POLL_SECONDS}s\nFree disk: {shutil.disk_usage(WORK).free / 1024**3:.1f} GiB",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="home:show")]]),
+            parse_mode=ParseMode.HTML,
+        )
     state = channel_state.get(uid)
     if data == "channel:cancel":
         channel_state.pop(uid, None)
