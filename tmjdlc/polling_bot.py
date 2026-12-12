@@ -1856,7 +1856,9 @@ async def register_telegram_commands(client):
     log.info("Telegram command menu registered | commands=%s", len(commands))
 
 
-async def on_start(client):
+async def on_start(application):
+    client = application.bot
+    app.bot = client
     await register_telegram_commands(client)
     await asyncio.to_thread(queue.initialize)
     if not await asyncio.to_thread(queue.get_setting, "download_concurrency", ""):
