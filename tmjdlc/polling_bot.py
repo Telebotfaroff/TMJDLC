@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from telegram import BotCommand, InlineKeyboardButton
+from telegram import BotCommand, InlineKeyboardButton, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.error import RetryAfter
 from telegram.ext import (
@@ -584,8 +584,8 @@ def _create_video_thumbnail(path: Path, job_id: int) -> Path | None:
         target.unlink(missing_ok=True)
         return None
 
-def _lookup_catalogue_cover(post_url: str) -> str | None:
-    """Look up the original catalogue cover using the public Jav-Metadata API."""
+def _lookup_catalogue_metadata(post_url: str) -> dict | None:
+    """Fetch full catalogue metadata from the public Jav-Metadata API."""
     import urllib.parse
     import urllib.request
 
@@ -593,42 +593,33 @@ def _lookup_catalogue_cover(post_url: str) -> str | None:
         path = urlparse(str(post_url or "")).path
         match = VIDEO_CODE.search(path)
         if not match:
-            log.info("No catalogue code found for metadata cover lookup | url=%s", post_url)
+            log.info("No catalogue code found for metadata lookup | url=%s", post_url)
             return None
         code = match.group(1).upper()
-        endpoint = "https://jav-metadata1.onrender.com/api/v1/search?" + urllib.parse.urlencode(
-            {"code": code}
-        )
-        request = urllib.request.Request(
-            endpoint,
-            headers={
-                "User-Agent": "TMJDLC/1.0",
-                "Accept": "application/json",
-            },
-        )
+        endpoint = "https://jav-metadata1.onrender.com/api/v1/search?" + urllib.parse.urlencode({"code": code})
+        request = urllib.request.Request(endpoint, headers={"User-Agent": "TMJDLC/1.0", "Accept": "application/json"})
         with urllib.request.urlopen(request, timeout=20) as response:
             payload = json.loads(response.read(2 * 1024 * 1024).decode("utf-8"))
         if not isinstance(payload, dict) or payload.get("success") is not True:
             return None
         data = payload.get("data")
-        cover_url = str(data.get("coverUrl") or "").strip() if isinstance(data, dict) else ""
-        parsed = urlparse(cover_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        if not isinstance(data, dict):
             return None
-        return cover_url
+        return data
     except Exception as exc:
-        log.warning("Jav-Metadata cover lookup failed: %s", exc)
+        log.warning("Jav-Metadata lookup failed: %s", exc)
         return None
 
 
-def _download_website_thumbnail(url: str, job_id: int, referer: str) -> Path | None:
+def _download_website_thumbnail(url: str, job_id: int, referer: str, *, kind: str = "poster") -> Path | None:
     """Fetch the catalogue poster and normalize it to JPEG."""
     import urllib.request
 
     folder = WORK / "thumbnails"
     folder.mkdir(parents=True, exist_ok=True)
-    source = folder / f"job-{int(job_id)}-poster.source"
-    target = folder / f"job-{int(job_id)}-poster.jpg"
+    safe_kind = re.sub(r"[^a-z0-9_-]", "", str(kind).lower()) or "poster"
+    source = folder / f"job-{int(job_id)}-{safe_kind}.source"
+    target = folder / f"job-{int(job_id)}-{safe_kind}.jpg"
     try:
         request = urllib.request.Request(
             url,
@@ -661,7 +652,7 @@ async def publish_user_channel_post(
     job: dict, video_path: Path, title: str, receipt: dict,
     *, file_size: int, thumbnail_url: str | None = None,
 ) -> bool:
-    """Send the website poster, title, size and FileNext link to private chat and optional channel."""
+    """Publish the catalogue poster, metadata, and optional sample album."""
     from tmjdlc.filenext import get_user_channel
 
     user_id = int(job.get("requested_by") or 0)
@@ -674,23 +665,60 @@ async def publish_user_channel_post(
     share_url = str(receipt.get("share_url") or "")
     if not share_url:
         raise RuntimeError("FileNext receipt has no share URL.")
-    caption = (
-        f"🎬 <b>{html.escape(str(title)[:180])}</b>\n"
-        f"📦 Size: <b>{_fmt_bytes(file_size)}</b>\n\n"
-        f"☁️ <a href=\"{html.escape(share_url, quote=True)}\">Open FileNext link</a>"
-    )
 
-    # Use the original catalogue cover from Jav-Metadata. Never substitute
-    # a frame extracted from the downloaded video or the page's player artwork.
-    cover_url = await asyncio.to_thread(
-        _lookup_catalogue_cover, str(job.get("post_url") or "")
-    )
+    metadata = await asyncio.to_thread(_lookup_catalogue_metadata, str(job.get("post_url") or ""))
+    metadata = metadata or {}
+    display_title = str(metadata.get("title") or title or job.get("video_id") or "Video").strip()
+    code = str(metadata.get("code") or job.get("video_id") or "").strip()
+    actresses = metadata.get("actresses") or ([metadata.get("actress")] if metadata.get("actress") else [])
+    if not isinstance(actresses, list):
+        actresses = [str(actresses)]
+    genres = metadata.get("genres") if isinstance(metadata.get("genres"), list) else []
+    details = [
+        f"🎬 <b>{html.escape(display_title[:700])}</b>",
+        f"🆔 <code>{html.escape(code[:80])}</code>" if code else "",
+        f"👩‍🎤 {html.escape(', '.join(str(x) for x in actresses)[:350])}" if actresses else "",
+        f"📅 {html.escape(str(metadata.get('releaseDate') or metadata.get('date') or '')[:40])}" if (metadata.get("releaseDate") or metadata.get("date")) else "",
+        f"⏱ {html.escape(str(metadata.get('runtime') or '')[:40])}" if metadata.get("runtime") else "",
+        f"🏢 {html.escape(str(metadata.get('studio') or '')[:100])}" if metadata.get("studio") else "",
+        f"🎥 {html.escape(str(metadata.get('director') or '')[:100])}" if metadata.get("director") else "",
+        f"📚 {html.escape(str(metadata.get('series') or '')[:250])}" if metadata.get("series") else "",
+        f"🏷 {html.escape(', '.join(str(x) for x in genres)[:450])}" if genres else "",
+        f"📦 Size: <b>{_fmt_bytes(file_size)}</b>",
+        "",
+        f"☁️ <a href=\"{html.escape(share_url, quote=True)}\">Open FileNext link</a>",
+    ]
+    caption = "\n".join(line for line in details if line is not None)
+
+    # Always upload the original catalogue cover as a Telegram photo; never use a video frame.
+    cover_url = str(metadata.get("coverUrl") or "").strip()
+    parsed_cover = urlparse(cover_url)
+    if parsed_cover.scheme not in {"http", "https"} or not parsed_cover.netloc:
+        cover_url = ""
     photo = None
     if cover_url:
         photo = await asyncio.to_thread(
             _download_website_thumbnail, cover_url, job_id,
-            "https://jav-metadata1.onrender.com/",
+            "https://jav-metadata1.onrender.com/", kind="poster",
         )
+
+    samples_enabled = str(await asyncio.to_thread(
+        queue.get_setting, f"user_samples:{user_id}", "false"
+    )).lower() in {"1", "true", "yes", "on"}
+    sample_urls = metadata.get("samples") if samples_enabled and isinstance(metadata.get("samples"), list) else []
+    sample_paths = []
+    if samples_enabled:
+        for index, sample_url in enumerate(sample_urls[:10], 1):
+            sample_url = str(sample_url or "").strip()
+            parsed = urlparse(sample_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                continue
+            sample_path = await asyncio.to_thread(
+                _download_website_thumbnail, sample_url, job_id,
+                "https://jav-metadata1.onrender.com/", kind=f"sample-{index}",
+            )
+            if sample_path:
+                sample_paths.append(sample_path)
 
     targets = []
     if user_id:
@@ -704,27 +732,36 @@ async def publish_user_channel_post(
                 if isinstance(photo, Path):
                     with photo.open("rb") as photo_file:
                         await app.bot.send_photo(
-                            chat_id=target, photo=photo_file, caption=caption,
+                            chat_id=target, photo=photo_file, caption=caption[:1024],
                             parse_mode=ParseMode.HTML,
                         )
                 else:
-                    await app.bot.send_photo(
-                        chat_id=target, photo=photo, caption=caption,
-                        parse_mode=ParseMode.HTML,
+                    await app.bot.send_message(
+                        chat_id=target, text=caption[:4096], parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
                     )
+                if sample_paths:
+                    media = []
+                    handles = []
+                    try:
+                        for sample_path in sample_paths:
+                            handle = sample_path.open("rb")
+                            handles.append(handle)
+                            media.append(InputMediaPhoto(media=handle))
+                        await app.bot.send_media_group(chat_id=target, media=media)
+                    finally:
+                        for handle in handles:
+                            handle.close()
             except Exception:
-                if not photo:
-                    raise
-                log.warning("Photo post failed; sending text fallback | job_id=%s", job_id)
-                await app.bot.send_message(
-                    chat_id=target, text=caption, parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
-                )
+                log.exception("Metadata post delivery failed | job_id=%s target=%s", job_id, target)
+                raise
         await asyncio.to_thread(queue.set_setting, published_key, "1")
         return True
     finally:
         if photo:
             photo.unlink(missing_ok=True)
+        for sample_path in sample_paths:
+            sample_path.unlink(missing_ok=True)
 
 
 async def process_job(job: dict, identity: str):
@@ -1184,6 +1221,31 @@ async def help_cmd(client, message):
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
 
+async def samples_cmd(client, message):
+    """Enable or disable catalogue preview screenshots for this user's posts."""
+    if not message.from_user:
+        return
+    uid = int(message.from_user.id)
+    parts = (message.text or "").split(maxsplit=1)
+    current = str(await asyncio.to_thread(queue.get_setting, f"user_samples:{uid}", "false")).lower() in {"1", "true", "yes", "on"}
+    if len(parts) == 1:
+        return await message.reply_text(
+            f"🖼 Preview screenshots: {'ON' if current else 'OFF'}\n\n"
+            "Use /samples on to send the catalogue sample images as an album after the poster.\n"
+            "Use /samples off to send only the poster and metadata."
+        )
+    value = parts[1].strip().lower()
+    if value not in {"on", "off", "yes", "no", "true", "false"}:
+        return await message.reply_text("Usage: /samples on or /samples off")
+    enabled = value in {"on", "yes", "true"}
+    await asyncio.to_thread(queue.set_setting, f"user_samples:{uid}", "true" if enabled else "false")
+    await asyncio.to_thread(queue.flush_snapshot)
+    await message.reply_text(
+        "✅ Preview screenshots enabled. Up to 10 sample images will be sent as an album after the poster."
+        if enabled else "✅ Preview screenshots disabled. Only the poster and metadata will be sent."
+    )
+
+
 async def setkey_cmd(client, message):
     if not message.from_user:
         return
@@ -1313,7 +1375,7 @@ async def start_cmd(client, message):
         "2. Optional: send /setchannel, then forward any post from your channel. I'll detect it and verify that I can post there. Use /setchannel off to disconnect it.\n"
         "3. Send a Javtiful video URL here. Your FileNext link will always be sent to this private chat and also to your connected channel.\n\n"
         "Each user can have one active task. If global server capacity is full, new requests are declined rather than queued.\n\n"
-        "Commands: /start · /setkey · /setchannel (optional; use /setchannel off to disable)"
+        "Commands: /start · /setkey · /setchannel · /samples on|off"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -2596,7 +2658,7 @@ async def register_telegram_commands(client):
     commands = [
         BotCommand("start", "Show setup instructions"),
         BotCommand("setkey", "Connect your personal FileNext API key"),
-        BotCommand("setchannel", "Set your Telegram upload channel"),
+        BotCommand("setchannel", "Set your Telegram upload channel"),\n        BotCommand("samples", "Toggle preview screenshot album"),
     ]
     await client.set_my_commands(commands)
     log.info("Telegram command menu registered | commands=%s", len(commands))
@@ -2722,7 +2784,7 @@ command_routes = [
     ("batch", batch_cmd), ("settings", settings_cmd), ("queue", queue_cmd),
     ("addkey", addkey_cmd), ("keys", keys_cmd), ("delkey", delkey_cmd),
     ("dl", dl_cmd), ("cancel", cancel_cmd), ("retry", retry_cmd),
-    ("setkey", setkey_cmd), ("setchannel", setchannel_cmd), ("earnings", earnings_cmd),
+    ("setkey", setkey_cmd), ("setchannel", setchannel_cmd), ("samples", samples_cmd), ("earnings", earnings_cmd),
 ]
 for command, handler in command_routes:
     application.add_handler(CommandHandler(
