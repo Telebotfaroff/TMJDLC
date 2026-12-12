@@ -314,9 +314,6 @@ async def upload_file_async(queue, path: str | Path, *,
 
     workers = max(1, min(8, int(chunk_workers or PART_UPLOAD_WORKERS)))
     timeout = aiohttp.ClientTimeout(total=900, connect=30, sock_connect=30, sock_read=600)
-    connector = aiohttp.TCPConnector(limit=workers + 4, limit_per_host=workers + 4,
-                                     ttl_dns_cache=300, enable_cleanup_closed=True)
-
     with _upload_lock:
         keys = list_api_keys(queue)
         if not keys:
@@ -372,8 +369,12 @@ async def upload_file_async(queue, path: str | Path, *,
     last_error = None
     for key in ordered:
         try:
+            connector = aiohttp.TCPConnector(
+                limit=workers + 4, limit_per_host=workers + 4,
+                ttl_dns_cache=300, enable_cleanup_closed=True,
+            )
             async with aiohttp.ClientSession(
-                timeout=timeout, connector=connector, connector_owner=False
+                timeout=timeout, connector=connector
             ) as session:
                 mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
                 if size <= ONE_REQUEST_MAX:
@@ -479,6 +480,7 @@ async def upload_file_async(queue, path: str | Path, *,
                         chunk, expected = await asyncio.to_thread(read_part, number, part_size)
                         last = None
                         for attempt in range(MAX_PART_ATTEMPTS):
+                            retry_delay = 0.0
                             try:
                                 target = await signed_url(number)
                                 async with session.put(
@@ -491,9 +493,9 @@ async def upload_file_async(queue, path: str | Path, *,
                                     if not 200 <= response.status < 300:
                                         retry_after = response.headers.get("Retry-After")
                                         try:
-                                            delay = min(60.0, max(0.0, float(retry_after or 0)))
+                                            retry_delay = min(60.0, max(0.0, float(retry_after or 0)))
                                         except (TypeError, ValueError):
-                                            delay = 0.0
+                                            retry_delay = 0.0
                                         raise FileNextError(
                                             f"FileNext part {number} failed (HTTP {response.status}).",
                                             status=response.status,
@@ -513,8 +515,7 @@ async def upload_file_async(queue, path: str | Path, *,
                                 if isinstance(exc, FileNextError) and exc.status in (400, 401):
                                     raise
                                 await asyncio.sleep(
-                                    max(delay if isinstance(exc, FileNextError) else 0.0,
-                                        min(30.0, 2 ** attempt))
+                                    max(retry_delay, min(30.0, 2 ** attempt))
                                 )
                         raise FileNextError(
                             f"FileNext part {number} failed after retries: {last}"
