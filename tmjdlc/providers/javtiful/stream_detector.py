@@ -246,6 +246,8 @@ class JavtifulStreamDetector:
             duration_seconds=duration_value,
             headers=headers,
             detected_from="actions_workflow",
+            title=str(payload.get("title") or "").strip() or None,
+            thumbnail_url=str(payload.get("thumbnail_url") or "").strip() or None,
         )
         self._progress(
             f"Shared Actions detector resolved {media_format} "

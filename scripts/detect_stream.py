@@ -239,6 +239,36 @@ def main() -> int:
             navigation_error = f"Navigation timeout: {type(exc).__name__}"
             print(f"[!] {navigation_error}; continuing with the current page", flush=True)
 
+        page_metadata = {}
+        try:
+            page_metadata = page.evaluate(
+                r"""() => {
+                    const meta = (selectors) => {
+                        for (const selector of selectors) {
+                            const node = document.querySelector(selector);
+                            const value = node?.content || node?.getAttribute('content');
+                            if (value && value.trim()) return value.trim();
+                        }
+                        return null;
+                    };
+                    const clean = (value) => value ? value.replace(/\\s+/g, ' ').trim() : null;
+                    const title = clean(
+                        meta(['meta[property="og:title"]', 'meta[name="twitter:title"]']) ||
+                        document.querySelector('h1')?.innerText ||
+                        document.title
+                    );
+                    const image = meta([
+                        'meta[property="og:image"]',
+                        'meta[property="og:image:secure_url"]',
+                        'meta[name="twitter:image"]',
+                        'meta[name="twitter:image:src"]'
+                    ]);
+                    return {title, thumbnail_url: image ? new URL(image, location.href).href : null};
+                }"""
+            )
+        except Exception:
+            page_metadata = {}
+
         print("[3/5] Looking for a visible Play control", flush=True)
         # Try common player controls first. Clicking a real control best matches
         # the user's manual Play action and triggers the normal player lifecycle.
@@ -485,6 +515,8 @@ def main() -> int:
                 None,
             ),
             "post_url": final_url,
+            "title": str(page_metadata.get("title") or "").strip()[:300] if isinstance(page_metadata, dict) else "",
+            "thumbnail_url": str(page_metadata.get("thumbnail_url") or "").strip() if isinstance(page_metadata, dict) else "",
             "user_agent": (
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"

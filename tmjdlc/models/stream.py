@@ -35,6 +35,8 @@ class StreamResult:
     duration_seconds: float | None
     headers: dict[str, str] = field(default_factory=dict)
     detected_from: str = "network"
+    title: str | None = None
+    thumbnail_url: str | None = None
 
     @property
     def safe_stream_url(self) -> str:
@@ -63,4 +65,6 @@ class StreamResult:
             "fallback_url": self.safe_fallback_url,
             "duration_seconds": self.duration_seconds,
             "detected_from": self.detected_from,
+            "title": self.title,
+            "thumbnail_url": self.thumbnail_url,
         }

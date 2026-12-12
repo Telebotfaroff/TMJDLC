@@ -447,6 +447,8 @@ async def download_job(job: dict, identity: str):
         check_stop()
         download_stage = await asyncio.to_thread(queue.stage_done, jid, "download")
         path = Path(download_stage["path"]) if download_stage and download_stage.get("path") else None
+        page_title = str((download_stage or {}).get("page_title") or "").strip() or None
+        website_thumbnail = str((download_stage or {}).get("thumbnail_url") or "").strip() or None
         if not path or not path.is_file() or path.stat().st_size == 0:
             await status_edit(chat_id, message_id, f"⬇️ Downloading {vid} (attempt {job['attempts']})…")
             last_notice = {"percent": -PROGRESS_STEP, "time": 0.0}
@@ -579,43 +581,65 @@ def _create_video_thumbnail(path: Path, job_id: int) -> Path | None:
         return None
 
 
-async def publish_user_channel_post(job: dict, video_path: Path, title: str, receipt: dict) -> bool:
+async def publish_user_channel_post(
+    job: dict, video_path: Path, title: str, receipt: dict,
+    *, file_size: int, thumbnail_url: str | None = None,
+) -> bool:
+    """Send the website poster, title, size and FileNext link to private chat and optional channel."""
     from tmjdlc.filenext import get_user_channel
+
     user_id = int(job.get("requested_by") or 0)
     channel = await asyncio.to_thread(get_user_channel, queue, user_id)
-    # A channel is optional. Without one, the FileNext link is delivered in
-    # the user's private chat through the normal completion status message.
-    if not channel:
-        return True
     job_id = int(job["id"])
-    published_key = f"filenext_channel_published:{job_id}"
+    published_key = f"filenext_post_published:{job_id}"
     if await asyncio.to_thread(queue.get_setting, published_key, "") == "1":
         return True
+
     share_url = str(receipt.get("share_url") or "")
     if not share_url:
         raise RuntimeError("FileNext receipt has no share URL.")
     caption = (
-        f"🎬 <b>{html.escape(str(title)[:180])}</b>\n\n"
-        f"🔗 <a href=\"{html.escape(share_url, quote=True)}\">Download on FileNext</a>"
+        f"🎬 <b>{html.escape(str(title)[:180])}</b>\n"
+        f"📦 Size: <b>{_fmt_bytes(file_size)}</b>\n\n"
+        f"☁️ <a href=\"{html.escape(share_url, quote=True)}\">Open FileNext link</a>"
     )
-    thumbnail = await asyncio.to_thread(_create_video_thumbnail, video_path, job_id)
+
+    # Prefer the actual Javtiful page poster. Use a local frame only if the
+    # source page exposes no usable thumbnail metadata.
+    fallback_thumbnail = None
+    photo = thumbnail_url or None
+    if not photo:
+        fallback_thumbnail = await asyncio.to_thread(
+            _create_video_thumbnail, video_path, job_id
+        )
+        photo = fallback_thumbnail
+
+    targets = []
+    if user_id:
+        targets.append(user_id)
+    if channel and str(channel) != str(user_id):
+        targets.append(channel)
+
     try:
-        if thumbnail:
-            with thumbnail.open("rb") as photo:
+        for target in targets:
+            try:
                 await app.bot.send_photo(
-                    chat_id=channel, photo=photo, caption=caption,
+                    chat_id=target, photo=photo, caption=caption,
                     parse_mode=ParseMode.HTML,
                 )
-        else:
-            await app.bot.send_message(
-                chat_id=channel, text=caption, parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
+            except Exception:
+                if not photo:
+                    raise
+                log.warning("Photo post failed; sending text fallback | job_id=%s", job_id)
+                await app.bot.send_message(
+                    chat_id=target, text=caption, parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
         await asyncio.to_thread(queue.set_setting, published_key, "1")
         return True
     finally:
-        if thumbnail:
-            thumbnail.unlink(missing_ok=True)
+        if fallback_thumbnail:
+            fallback_thumbnail.unlink(missing_ok=True)
 
 
 async def process_job(job: dict, identity: str):
@@ -680,12 +704,14 @@ async def process_job(job: dict, identity: str):
                             status_edit(chat_id, message_id, notice_text, cancel_job_id=jid), loop
                         )
 
-            path = await asyncio.to_thread(
+            path, stream_result = await asyncio.to_thread(
                 lambda: JavtifulProvider(max_attempts=2).download(
                     url, out, f"javtiful-{vid}", quality=job.get("quality"),
                     progress_hook=progress_hook, concurrent_fragments=DOWNLOAD_FRAGMENTS,
-                )[0]
+                )
             )
+            page_title = getattr(stream_result, "title", None)
+            website_thumbnail = getattr(stream_result, "thumbnail_url", None)
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError("Downloader returned an empty file.")
             if path.stat().st_size > MAX_UPLOAD_FILE_BYTES:
@@ -695,7 +721,10 @@ async def process_job(job: dict, identity: str):
                 )
             if not await asyncio.to_thread(
                 queue.complete_stage, jid, identity, "download",
-                {"path": str(path), "size": path.stat().st_size},
+                {
+                    "path": str(path), "size": path.stat().st_size,
+                    "page_title": page_title, "thumbnail_url": website_thumbnail,
+                },
             ):
                 raise RuntimeError("Could not persist download stage; worker ownership was lost.")
 
@@ -795,12 +824,16 @@ async def process_job(job: dict, identity: str):
 
         elapsed = max(time.monotonic() - job_started_at, 0.001)
         file_size = path.stat().st_size
+        final_title = page_title or title
         publish_note = ""
         try:
-            await publish_user_channel_post(job, path, title, receipt)
+            await publish_user_channel_post(
+                job, path, final_title, receipt,
+                file_size=file_size, thumbnail_url=website_thumbnail,
+            )
         except Exception:
-            publish_note = "\n⚠️ Upload succeeded, but channel publication failed. Check the bot's channel permissions."
-            log.exception("Could not publish FileNext result to user's channel | job_id=%s", jid)
+            publish_note = "\n⚠️ Upload succeeded, but the completion post could not be delivered."
+            log.exception("Could not publish FileNext completion post | job_id=%s", jid)
         cleanup_note = ""
         if AUTO_CLEAN:
             cleaned = await cleanup_completed_job(path, vid)
@@ -809,15 +842,11 @@ async def process_job(job: dict, identity: str):
                 cleanup_note = "\n🧹 Local video files cleaned."
             else:
                 cleanup_note = "\n⚠️ Upload finished, but some local files could not be cleaned."
-        link = html.escape(str(receipt["share_url"]), quote=True)
         await status_edit(
             chat_id, message_id,
             f"✅ <b>UPLOAD COMPLETED</b> · <code>#{jid}</code>\n"
-            f"🎬 Code: <code>{html.escape(vid)}</code>\n"
-            f"📦 File size: <b>{_fmt_bytes(file_size)}</b>\n"
-            f"⏱ Total processing time: <b>{_fmt_eta(elapsed)}</b>\n"
-            f"☁️ <a href=\"{link}\">Open FileNext link</a>\n"
-            f"<code>{link}</code>{publish_note}{cleanup_note}",
+            f"⏱ Total processing time: <b>{_fmt_eta(elapsed)}</b>"
+            f"{publish_note}{cleanup_note}",
         )
     except asyncio.CancelledError:
         await asyncio.to_thread(queue.set_status, jid, identity, "cancelled",

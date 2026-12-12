@@ -45,3 +45,17 @@ def test_completed_job_cleanup_removes_only_media_and_sidecars(tmp_path):
 
 def test_file_size_limit_is_exactly_two_gib():
     assert polling_bot.MAX_UPLOAD_FILE_BYTES == 2 * 1024 * 1024 * 1024
+
+
+def test_completion_post_caption_format():
+    title = "Sample JAV title"
+    size = polling_bot._fmt_bytes(1024)
+    link = "https://videonext.in/s/example"
+    caption = (
+        f"🎬 <b>{polling_bot.html.escape(title)}</b>\n"
+        f"📦 Size: <b>{size}</b>\n\n"
+        f"☁️ <a href=\"{polling_bot.html.escape(link, quote=True)}\">Open FileNext link</a>"
+    )
+    assert "Sample JAV title" in caption
+    assert "1.0 KiB" in caption
+    assert f'href="{link}"' in caption
