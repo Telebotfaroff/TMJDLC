@@ -28,16 +28,6 @@ from tmjdlc.providers.javtiful import JavtifulProvider
 from tmjdlc.providers.javtiful.channel import JavtifulChannelScraper
 
 load_dotenv()
-from tmjdlc.github_store import GitHubDataStore, GitHubStoreError
-
-github_store = GitHubDataStore.from_env()
-github_secrets, github_settings = github_store.load_runtime_config()
-for _key, _value in github_secrets.items():
-    if _value not in (None, ""):
-        os.environ[str(_key)] = str(_value)
-for _key, _value in github_settings.items():
-    if _value is not None:
-        os.environ.setdefault(str(_key), str(_value).lower() if isinstance(_value, bool) else str(_value))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 TELEGRAM_LOG_LEVEL = os.getenv("TMJDLC_TELEGRAM_LOG_LEVEL", "INFO").strip().upper()
@@ -115,7 +105,7 @@ def probe_video(path: Path) -> dict:
 if not TOKEN or not API_ID or not API_HASH or not ADMINS:
     raise RuntimeError("Add TG_BOT_TOKEN, TG_API_ID, TG_API_HASH and TG_ADMIN_IDS to config/secrets.json in the private GitHub data repository.")
 
-queue = JobQueue(store=github_store, max_attempts=int(os.getenv("TMJDLC_JOB_MAX_ATTEMPTS", "3")))
+queue = JobQueue(max_attempts=int(os.getenv("TMJDLC_JOB_MAX_ATTEMPTS", "3"))
 WORK.mkdir(parents=True, exist_ok=True)
 worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
 workers: list[asyncio.Task] = []
@@ -690,7 +680,6 @@ DEFAULT_MENU_ITEMS = [
     {"key": "storage", "action": "storage", "label": "💽 Storage", "enabled": True, "order": 5},
     {"key": "worker", "action": "worker", "label": "🖥 Worker Status", "enabled": True, "order": 6},
     {"key": "processes", "action": "processes", "label": "⚡ Live Processes", "enabled": True, "order": 7},
-    {"key": "catalogue", "action": "catalogue", "label": "📚 Channel Catalogue", "enabled": True, "order": 8},
 ]
 command_edit_state: dict[int, str] = {}
 
@@ -1240,46 +1229,20 @@ def catalogue_keyboard(channels: list[dict], offset: int = 0) -> InlineKeyboardM
 
 
 async def render_catalogue(target, offset: int = 0, *, edit: bool = False):
-    channels = await asyncio.to_thread(github_store.list_channels)
-    updated = await asyncio.to_thread(
-        github_store.read_json, "catalogue/channels.json", {"channels": [], "updated_at": None}
-    )
-    updated_at = updated.get("updated_at") if isinstance(updated, dict) else None
     body = (
-        "📚 <b>Javtiful Channel Catalogue</b>\n"
-        f"Saved channels: <b>{len(channels)}</b>\n"
-        f"Last catalogue update: <code>{html.escape(str(updated_at or 'Never'))}</code>\n\n"
-        "Choose a saved channel to inspect its current video count and pages, "
-        "or scan Javtiful for more channel URLs."
+        "📚 <b>Javtiful Channel Catalogue</b>\n\n"
+        "The persistent GitHub catalogue has been removed from this branch.\n"
+        "Send /batch followed by a Javtiful channel URL to inspect and queue a channel directly."
     )
-    if channels:
-        body += f"\n\nShowing {offset + 1}–{min(offset + 10, len(channels))}."
-    markup = catalogue_keyboard(channels, offset)
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="home:show")]])
     if edit:
-        try:
-            return await target.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
-        except Exception as exc:
-            if "MESSAGE_NOT_MODIFIED" in str(exc):
-                return target
-            raise
+        return await target.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
     return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
 async def channels_cmd(client, message):
     if await deny(message): return
     return await render_catalogue(message)
-
-
-async def persist_channel_info(info):
-    await asyncio.to_thread(github_store.save_channel, {
-        "url": info.url,
-        "slug": info.slug,
-        "name": info.name,
-        "total_videos": info.total_videos,
-        "total_pages": info.total_pages,
-        "last_page_count": info.last_page_count,
-        "last_scanned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    })
 
 
 async def destination_cmd(client, message, *, edit=False):
@@ -1924,9 +1887,6 @@ async def on_start(client):
     if not await asyncio.to_thread(queue.get_setting, "background_download", ""):
         await asyncio.to_thread(queue.set_setting, "background_download", "true")
     if not await asyncio.to_thread(queue.get_setting, "menu_items", ""):
-        menu_config = await asyncio.to_thread(github_store.read_json, "config/commands.json", {"items": []})
-        if isinstance(menu_config, dict) and menu_config.get("items"):
-            await asyncio.to_thread(queue.set_setting, "menu_items", json.dumps(menu_config["items"], ensure_ascii=False))
     global parallel
     parallel = max(1, min(MAX_WORKERS, int(await asyncio.to_thread(
         queue.get_setting, "download_concurrency", str(MAX_WORKERS)
