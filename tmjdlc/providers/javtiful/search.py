@@ -1,6 +1,7 @@
 """Javtiful search results scraper."""
 from __future__ import annotations
 
+from io import BytesIO
 import re
 from urllib.parse import urlencode, urljoin, urlsplit
 
