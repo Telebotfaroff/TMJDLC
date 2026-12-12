@@ -431,21 +431,29 @@ async def download_job(job: dict, identity: str):
         chat_id = job.get("requested_by")
     if progress_notifications_enabled and chat_id:
         try:
-            notice = await send_telegram_message(
-                int(chat_id),
-                f"🆕 <b>New download session · {html.escape(title)}</b>\n"
-                f"🎬 Code: <code>{html.escape(vid)}</code>\n"
-                f'🔗 <a href="{html.escape(url, quote=True)}">Open source video</a>',
-                parse_mode=ParseMode.HTML, disable_web_page_preview=False,
+            notice_text = (
+                "🚀 <b>DOWNLOAD IN PROGRESS</b>\\n"
+                "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+                f"🎬 <b>{html.escape(title)}</b>\\n"
+                f"🆔 Video: <code>{html.escape(vid)}</code>\\n"
+                "🟡 Status: <b>Preparing source</b>\\n"
+                f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\\n'
+                "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+                "This message will update automatically."
             )
-            if notice:
-                chat_id, message_id = notice.chat.id, notice.message_id
-                await asyncio.to_thread(queue.set_status_message, jid, chat_id, message_id)
-                await refresh_live_dashboard(chat_id)
+            if message_id:
+                await status_edit(chat_id, message_id, notice_text, cancel_job_id=jid)
             else:
-                log.info("Download notification deferred by Telegram rate limit | job=%s", jid)
+                notice = await send_telegram_message(
+                    int(chat_id), notice_text, parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+                if notice:
+                    chat_id, message_id = notice.chat.id, notice.message_id
+                    await asyncio.to_thread(queue.set_status_message, jid, chat_id, message_id)
+            await refresh_live_dashboard(chat_id)
         except Exception:
-            log.exception("Could not create fresh download-session notification for job=%s", jid)
+            log.exception("Could not prepare download status notification for job=%s", jid)
 
     try:
         check_stop()
@@ -2178,7 +2186,19 @@ async def queue_single_url(message, url: str):
             return await message.reply_text(
                 f"⚠️ All {limit} global task slots are busy. There is no waiting queue; please try again later."
             )
-        status = await message.reply_text("🔎 Javtiful URL accepted. Starting your download…")
+        display_title = video_title_from_url(url, match.group(1))
+        status_body = (
+            "🚀 <b>DOWNLOAD REQUEST RECEIVED</b>\\n"
+            "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+            f"🎬 <b>{html.escape(display_title)}</b>\\n"
+            f"🆔 Video ID: <code>{html.escape(match.group(1))}</code>\\n"
+            "🟡 Status: <b>Preparing download</b>\\n"
+            "👤 Your active task: <b>1/1</b>\\n"
+            f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\\n'
+            "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+            "Live progress will appear in this message."
+        )
+        status = await message.reply_text(status_body, parse_mode=ParseMode.HTML)
         internal_video_id = f"{match.group(1)}-u{uid}-{uuid.uuid4().hex[:8]}"
         job, created = await asyncio.to_thread(
             queue.enqueue, internal_video_id, url, 720,
@@ -2186,12 +2206,15 @@ async def queue_single_url(message, url: str):
             status_message_id=status.message_id,
         )
         if not created:
-            await status.edit_text("This request is already being processed. Please try again later.")
+            await status.edit_text("⏭ <b>This video is already being processed.</b>",
+                                   parse_mode=ParseMode.HTML)
             return
         await status.edit_text(
-            f"🚀 <b>Download started</b> · <code>{match.group(1)}</code>\n"
-            f"Global capacity: <b>{global_active + 1}/{limit}</b> · Your active tasks: <b>1/1</b>",
+            status_body,
             parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🛑 Cancel download", callback_data=f"progress:cancel:{int(job['id'])}")
+            ]]),
         )
 
 
