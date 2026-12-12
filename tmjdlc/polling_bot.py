@@ -132,9 +132,6 @@ class BotAPIClient:
     async def edit_message_text(self, *args, **kwargs):
         return await self.bot.edit_message_text(*args, **kwargs)
 
-    async def set_bot_commands(self, commands):
-        return await self.bot.set_my_commands(commands)
-
     async def get_me(self):
         return await self.bot.get_me()
 
@@ -168,7 +165,7 @@ def _defer_telegram_notifications(exc: RetryAfter, operation: str) -> None:
 
 
 async def send_telegram_message(*args, **kwargs):
-    """Rate-limit outgoing bot messages and suppress sends during Telegram FloodWait."""
+    """Rate-limit outgoing bot messages and suppress sends during Telegram RetryAfter."""
     global _telegram_send_last_at
     async with _telegram_send_lock:
         now = time.monotonic()
