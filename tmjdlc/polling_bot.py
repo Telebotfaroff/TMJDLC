@@ -661,10 +661,17 @@ async def publish_user_channel_post(
     try:
         for target in targets:
             try:
-                await app.bot.send_photo(
-                    chat_id=target, photo=photo, caption=caption,
-                    parse_mode=ParseMode.HTML,
-                )
+                if isinstance(photo, Path):
+                    with photo.open("rb") as photo_file:
+                        await app.bot.send_photo(
+                            chat_id=target, photo=photo_file, caption=caption,
+                            parse_mode=ParseMode.HTML,
+                        )
+                else:
+                    await app.bot.send_photo(
+                        chat_id=target, photo=photo, caption=caption,
+                        parse_mode=ParseMode.HTML,
+                    )
             except Exception:
                 if not photo:
                     raise
