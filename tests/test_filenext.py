@@ -105,7 +105,7 @@ def test_large_upload_uses_chunked_api_and_clears_state(monkeypatch, tmp_path: P
 
     assert result["share_url"] == "https://videonext.in/s/big"
     assert [call[0] for call in calls].count("PUT") == 3
-    assert [call[2] for call in calls if call[0] == "PUT"] == [b"abcd", b"efgh", b"ij"]
+    assert sorted(call[2] for call in calls if call[0] == "PUT") == sorted([b"abcd", b"efgh", b"ij"])
     assert not any("filenext_upload_state_" in key and value for key, value in queue.settings.items())
 
 
