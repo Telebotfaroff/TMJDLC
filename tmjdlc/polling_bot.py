@@ -44,6 +44,7 @@ BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS
 # Four download worker tasks are pre-created; the runtime setting activates 1–4.
 MAX_WORKERS = 4
 MAX_UPLOAD_WORKERS = 4
+MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024  # FileNext-only branch: reject files above 2 GiB.
 DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
 POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))
 MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", "1"))))
@@ -473,6 +474,14 @@ async def download_job(job: dict, identity: str):
             )
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError("Downloader returned an empty file.")
+            if path.stat().st_size > MAX_UPLOAD_FILE_BYTES:
+                reason = "File exceeds the 2 GiB FileNext upload limit; splitting is disabled."
+                await asyncio.to_thread(
+                    queue.set_status, jid, identity, "failed",
+                    error=reason, lease_seconds=LEASE,
+                )
+                await status_edit(chat_id, message_id, f"❌ <b>JOB FAILED</b> · {html.escape(reason)}")
+                return
             if not await asyncio.to_thread(queue.complete_stage, jid, identity, "download",
                                            {"path": str(path), "size": path.stat().st_size}):
                 raise RuntimeError("Could not persist download stage; worker ownership was lost.")
@@ -601,6 +610,11 @@ async def process_job(job: dict, identity: str):
             )
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError("Downloader returned an empty file.")
+            if path.stat().st_size > MAX_UPLOAD_FILE_BYTES:
+                raise FileNextError(
+                    "File exceeds the 2 GiB FileNext upload limit; splitting is disabled.",
+                    retryable=False,
+                )
             if not await asyncio.to_thread(
                 queue.complete_stage, jid, identity, "download",
                 {"path": str(path), "size": path.stat().st_size},
