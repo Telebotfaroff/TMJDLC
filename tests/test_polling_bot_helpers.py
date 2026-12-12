@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 
 # polling_bot builds its Telegram application at import time; no network call is made.
 os.environ.setdefault("TG_BOT_TOKEN", "123456:TEST_TOKEN")
+os.environ.setdefault("TMJDLC_WORK_DIR", os.path.join(tempfile.gettempdir(), "tmjdlc-test-work"))
 
 from tmjdlc import polling_bot
 
