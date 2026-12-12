@@ -16,11 +16,14 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from pyrogram import Client, filters, idle
-from pyrogram.errors import FloodWait
-from pyrogram.enums import ParseMode
-from pyrogram.handlers import CallbackQueryHandler, MessageHandler
-from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import BotCommand, InlineKeyboardButton
+from telegram.constants import ParseMode
+from telegram.error import RetryAfter
+from telegram.ext import (
+    ApplicationBuilder, CallbackQueryHandler, CommandHandler, MessageHandler,
+    filters,
+)
+from telegram import InlineKeyboardMarkup as TelegramInlineKeyboardMarkup
 
 from tmjdlc.bot_queue import JobQueue
 from tmjdlc.providers.javtiful import JavtifulProvider
@@ -30,12 +33,10 @@ load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 TELEGRAM_LOG_LEVEL = os.getenv("TMJDLC_TELEGRAM_LOG_LEVEL", "INFO").strip().upper()
-logging.getLogger("pyrogram").setLevel(getattr(logging, TELEGRAM_LOG_LEVEL, logging.INFO))
+logging.getLogger("httpx").setLevel(getattr(logging, TELEGRAM_LOG_LEVEL, logging.INFO))
 log = logging.getLogger("tmjdlc.telegram")
 
 TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
-API_ID = int(os.getenv("TG_API_ID", "0") or 0)
-API_HASH = os.getenv("TG_API_HASH", "").strip()
 ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 # Four download worker tasks are pre-created; the runtime setting activates 1–4.
@@ -89,8 +90,8 @@ def probe_video(path: Path) -> dict:
 
 
 
-if not TOKEN or not API_ID or not API_HASH or not ADMINS:
-    raise RuntimeError("Add TG_BOT_TOKEN, TG_API_ID, TG_API_HASH and TG_ADMIN_IDS to config/secrets.json in the private GitHub data repository.")
+if not TOKEN or not ADMINS:
+    raise RuntimeError("Set TG_BOT_TOKEN. Admin IDs are configured in the source.")
 
 queue = JobQueue(max_attempts=int(os.getenv("TMJDLC_JOB_MAX_ATTEMPTS", "3")))
 WORK.mkdir(parents=True, exist_ok=True)
@@ -114,15 +115,31 @@ _universal_status_message_ids: dict[int, int] = {}
 _live_transfer_metrics: dict[int, dict] = {}
 _dashboard_refresh_locks: dict[int, asyncio.Lock] = {}
 
-app = Client(
-    "tmjdlc_bot",
-    api_id=API_ID,
-    api_hash=API_HASH,
-    bot_token=TOKEN,
-    workers=16,
-    max_concurrent_transmissions=1,
-    sleep_threshold=60,
-)
+class InlineKeyboardMarkup(TelegramInlineKeyboardMarkup):
+    """Keep the existing row-list keyboard construction with python-telegram-bot."""
+    def __init__(self, inline_keyboard):
+        super().__init__(inline_keyboard=inline_keyboard)
+
+
+class BotAPIClient:
+    """Small Bot API facade shared by command handlers and background workers."""
+    def __init__(self):
+        self.bot = None
+
+    async def send_message(self, *args, **kwargs):
+        return await self.bot.send_message(*args, **kwargs)
+
+    async def edit_message_text(self, *args, **kwargs):
+        return await self.bot.edit_message_text(*args, **kwargs)
+
+    async def set_bot_commands(self, commands):
+        return await self.bot.set_my_commands(commands)
+
+    async def get_me(self):
+        return await self.bot.get_me()
+
+
+app = BotAPIClient()
 
 
 # Admin/status notifications are deliberately isolated from media transfers.
@@ -139,7 +156,7 @@ TELEGRAM_SEND_INTERVAL_SECONDS = max(
 def _defer_telegram_notifications(exc: FloodWait, operation: str) -> None:
     """Open one shared cooldown after Telegram rate-limits a notification request."""
     global _telegram_send_blocked_until
-    wait_seconds = max(1, int(getattr(exc, "value", 1)))
+    wait_seconds = max(1, int(getattr(exc, "retry_after", 1)))
     _telegram_send_blocked_until = max(
         _telegram_send_blocked_until, time.monotonic() + wait_seconds + 1
     )
@@ -166,7 +183,7 @@ async def send_telegram_message(*args, **kwargs):
             message = await _raw_app_send_message(*args, **kwargs)
             _telegram_send_last_at = time.monotonic()
             return message
-        except FloodWait as exc:
+        except RetryAfter as exc:
             _defer_telegram_notifications(exc, "send")
             return None
         except Exception:
@@ -191,7 +208,7 @@ async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwar
             )
             _telegram_send_last_at = time.monotonic()
             return result
-        except FloodWait as exc:
+        except RetryAfter as exc:
             _defer_telegram_notifications(exc, "edit")
             return None
         except Exception:
@@ -1879,7 +1896,7 @@ async def on_start(client):
         ],
     ]
     me = await client.get_me()
-    log.info("WZGram MTProto bot started | bot_id=%s | username=@%s | admins=%s",
+    log.info("Telegram Bot API started | bot_id=%s | username=@%s | admins=%s",
              me.id, me.username, sorted(ADMINS))
 
 
@@ -1893,42 +1910,53 @@ async def on_stop(client):
 
 
 
-app.add_handler(MessageHandler(log_update, filters.all), group=-1)
-app.add_handler(MessageHandler(start_cmd, filters.command("start") & filters.private))
-app.add_handler(MessageHandler(help_cmd, filters.command("help") & filters.private))
-app.add_handler(MessageHandler(panel_cmd, filters.command("panel") & filters.private))
-app.add_handler(MessageHandler(storage_cmd, filters.command("storage") & filters.private))
-app.add_handler(MessageHandler(processes_cmd, filters.command("processes") & filters.private))
-app.add_handler(MessageHandler(channels_cmd, filters.command(["channels", "catalogue"]) & filters.private))
-app.add_handler(MessageHandler(commands_cmd, filters.command("commands") & filters.private))
-app.add_handler(MessageHandler(batch_cmd, filters.command("batch") & filters.private))
-app.add_handler(MessageHandler(settings_cmd, filters.command("settings") & filters.private))
-app.add_handler(MessageHandler(queue_cmd, filters.command("queue") & filters.private))
-app.add_handler(MessageHandler(addkey_cmd, filters.command("addkey") & filters.private))
-app.add_handler(MessageHandler(keys_cmd, filters.command("keys") & filters.private))
-app.add_handler(MessageHandler(delkey_cmd, filters.command("delkey") & filters.private))
-app.add_handler(MessageHandler(dl_cmd, filters.command("dl") & filters.private))
-app.add_handler(MessageHandler(cancel_cmd, filters.command("cancel") & filters.private))
-app.add_handler(MessageHandler(retry_cmd, filters.command("retry") & filters.private))
-app.add_handler(CallbackQueryHandler(callback_handler, filters.regex(r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:)")))
-app.add_handler(MessageHandler(text_handler, filters.text & filters.private & ~filters.regex(r"^/")))
+async def _dispatch_message(handler, update, context):
+    message = update.effective_message
+    if message:
+        await handler(context.bot, message)
 
 
-async def run_bot():
-    await app.start()
-    try:
-        await on_start(app)
-        log.info("TMJDLC started | FileNext is the only video destination | upload_workers=%s",
-                 MAX_UPLOAD_WORKERS)
-        await idle()
-    finally:
-        await on_stop(app)
-        if app.is_connected:
-            await app.stop()
+async def _dispatch_callback(update, context):
+    if update.callback_query:
+        await callback_handler(update.callback_query)
+
+
+application = ApplicationBuilder().token(TOKEN).post_init(on_start).post_shutdown(on_stop).build()
+app.bot = application.bot
+
+# Log updates first, then route commands and private text through Bot API polling.
+application.add_handler(MessageHandler(filters.ALL, lambda update, context: _dispatch_message(log_update, update, context)), group=-1)
+command_routes = [
+    ("start", start_cmd), ("help", help_cmd), ("panel", panel_cmd),
+    ("storage", storage_cmd), ("processes", processes_cmd),
+    (["channels", "catalogue"], channels_cmd), ("commands", commands_cmd),
+    ("batch", batch_cmd), ("settings", settings_cmd), ("queue", queue_cmd),
+    ("addkey", addkey_cmd), ("keys", keys_cmd), ("delkey", delkey_cmd),
+    ("dl", dl_cmd), ("cancel", cancel_cmd), ("retry", retry_cmd),
+]
+for command, handler in command_routes:
+    application.add_handler(CommandHandler(
+        command,
+        lambda update, context, selected=handler: _dispatch_message(selected, update, context),
+        filters=filters.ChatType.PRIVATE,
+    ))
+application.add_handler(CallbackQueryHandler(
+    _dispatch_callback,
+    pattern=r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:)",
+))
+application.add_handler(MessageHandler(
+    filters.TEXT & filters.ChatType.PRIVATE & ~filters.COMMAND,
+    lambda update, context: _dispatch_message(text_handler, update, context),
+))
+
 
 
 def main():
-    app.run(run_bot())
+    application.run_polling(
+        allowed_updates=["message", "callback_query"],
+        drop_pending_updates=False,
+        close_loop=True,
+    )
 
 
 if __name__ == "__main__":
