@@ -35,7 +35,7 @@ def list_api_keys(queue) -> list[str]:
 
 def add_api_key(queue, value: str) -> int:
     key = str(value or "").strip()
-    if not re.fullmatch(r"fn_live_[^\\s]{12,512}", key):
+    if not re.fullmatch(r"fn_live_[^\s]{12,512}", key):
         raise ValueError("Invalid FileNext key. It must begin with fn_live_.")
     keys = list_api_keys(queue)
     if key not in keys:
@@ -78,8 +78,9 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
         except (TypeError, ValueError):
             cursor = 0
         ordered = keys[cursor:] + keys[:cursor]
-        last_error = None
-        for offset, key in enumerate(ordered):
+        queue.set_setting("filenext_key_cursor", str((cursor + 1) % len(keys)))
+    last_error = None
+    for offset, key in enumerate(ordered):
             file_handle = file_path.open("rb")
             try:
                 encoder = MultipartEncoder(fields={
@@ -113,7 +114,6 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
                 share_url = str(payload.get("share_url") or "")
                 if not file_id or not share_url:
                     raise FileNextError("FileNext returned an incomplete upload response.", status=response.status_code)
-                queue.set_setting("filenext_key_cursor", str((cursor + offset + 1) % len(keys)))
                 return {
                     "file_id": file_id,
                     "file_name": str(payload.get("name") or name),
