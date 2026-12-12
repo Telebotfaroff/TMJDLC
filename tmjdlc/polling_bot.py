@@ -432,13 +432,13 @@ async def download_job(job: dict, identity: str):
     if progress_notifications_enabled and chat_id:
         try:
             notice_text = (
-                "🚀 <b>DOWNLOAD IN PROGRESS</b>\\n"
-                "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
-                f"🎬 <b>{html.escape(title)}</b>\\n"
-                f"🆔 Video: <code>{html.escape(vid)}</code>\\n"
-                "🟡 Status: <b>Preparing source</b>\\n"
-                f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\\n'
-                "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+                "🚀 <b>DOWNLOAD IN PROGRESS</b>\n"
+                "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"🎬 <b>{html.escape(title)}</b>\n"
+                f"🆔 Video: <code>{html.escape(vid)}</code>\n"
+                "🟡 Status: <b>Preparing source</b>\n"
+                f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\n'
+                "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
                 "This message will update automatically."
             )
             if message_id:
@@ -2188,14 +2188,14 @@ async def queue_single_url(message, url: str):
             )
         display_title = video_title_from_url(url, match.group(1))
         status_body = (
-            "🚀 <b>DOWNLOAD REQUEST RECEIVED</b>\\n"
-            "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
-            f"🎬 <b>{html.escape(display_title)}</b>\\n"
-            f"🆔 Video ID: <code>{html.escape(match.group(1))}</code>\\n"
-            "🟡 Status: <b>Preparing download</b>\\n"
-            "👤 Your active task: <b>1/1</b>\\n"
-            f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\\n'
-            "<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+            "🚀 <b>DOWNLOAD REQUEST RECEIVED</b>\n"
+            "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"🎬 <b>{html.escape(display_title)}</b>\n"
+            f"🆔 Video ID: <code>{html.escape(match.group(1))}</code>\n"
+            "🟡 Status: <b>Preparing download</b>\n"
+            "👤 Your active task: <b>1/1</b>\n"
+            f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\n'
+            "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
             "Live progress will appear in this message."
         )
         status = await message.reply_text(status_body, parse_mode=ParseMode.HTML)
