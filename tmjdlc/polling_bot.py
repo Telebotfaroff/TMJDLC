@@ -1829,7 +1829,9 @@ async def register_telegram_commands(client):
         BotCommand("catalogue", "Browse the saved channel catalogue"),
         BotCommand("settings", "Configure workers and upload options"),
         BotCommand("commands", "Customize the bot's inline menu"),
-        BotCommand("addkey", "Add a FileNext API key"),\n        BotCommand("keys", "List FileNext API key slots"),\n        BotCommand("delkey", "Remove a FileNext API key"),
+        BotCommand("addkey", "Add a FileNext API key"),
+        BotCommand("keys", "List FileNext API key slots"),
+        BotCommand("delkey", "Remove a FileNext API key"),
         BotCommand("cancel", "Cancel a job by its ID"),
         BotCommand("retry", "Retry a failed job by its ID"),
     ]
