@@ -666,7 +666,7 @@ async def process_job(job: dict, identity: str):
             await status_edit(chat_id, message_id,
                               f"☁️ Uploading <b>{html.escape(title)}</b> to FileNext…")
             loop = asyncio.get_running_loop()
-            last_notice = {"percent": -PROGRESS_STEP, "time": 0.0,
+            last_notice = {"percent": -PROGRESS_STEP, "time": time.monotonic(),
                            "bytes": 0, "speed": 0.0}
 
             def upload_progress(done, total):
