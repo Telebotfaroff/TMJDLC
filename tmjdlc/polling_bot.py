@@ -2664,7 +2664,8 @@ async def register_telegram_commands(client):
     commands = [
         BotCommand("start", "Show setup instructions"),
         BotCommand("setkey", "Connect your personal FileNext API key"),
-        BotCommand("setchannel", "Set your Telegram upload channel"),\n        BotCommand("samples", "Toggle preview screenshot album"),
+        BotCommand("setchannel", "Set your Telegram upload channel"),
+        BotCommand("samples", "Toggle preview screenshot album"),
     ]
     await client.set_my_commands(commands)
     log.info("Telegram command menu registered | commands=%s", len(commands))
