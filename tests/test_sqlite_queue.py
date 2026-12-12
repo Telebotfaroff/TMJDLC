@@ -67,9 +67,8 @@ def test_download_claim_obeys_active_download_limit(tmp_path):
     assert third is None
 
 
-def test_completed_upload_record_is_saved_to_github_store(tmp_path):
-    store = FakeGitHubStore()
-    queue = JobQueue(store=store)
+def test_completed_upload_record_is_saved_to_local_sqlite(tmp_path):
+    queue = JobQueue()
     queue.db_path = tmp_path / "tmjdlc.sqlite3"
     queue.initialize()
     record = {
@@ -81,16 +80,21 @@ def test_completed_upload_record_is_saved_to_github_store(tmp_path):
         "duration_seconds": 12,
         "width": 1280,
         "height": 720,
-        "upload_destination": "both",
-        "telegram": {"parts": [{"chat_id": -1001, "message_id": 55, "file_id": "telegram-file"}]},
-        "gofile": {"id": "gofile-file", "download_url": "https://gofile.io/d/example"},
+        "upload_destination": "filenext",
+        "filenext": {"file_id": "file-77", "share_url": "https://openfile.one/f/77"},
         "uploaded_at": "2026-11-24T00:00:00Z",
     }
 
     saved_path = queue.save_upload_record(record)
 
-    assert saved_path == "uploads/test.json"
-    assert store.upload_records == [record]
+    assert saved_path == "sqlite:77"
+    with sqlite3.connect(queue.db_path) as connection:
+        row = connection.execute(
+            "SELECT video_id, upload_destination, metadata FROM tmjdlc_upload_records WHERE job_id=77"
+        ).fetchone()
+    assert row[0] == "777"
+    assert row[1] == "filenext"
+    assert '"share_url": "https://openfile.one/f/77"' in row[2]
 
 
 def test_downloads_stop_when_one_video_is_waiting_for_single_uploader(tmp_path):
