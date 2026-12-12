@@ -580,6 +580,41 @@ def _create_video_thumbnail(path: Path, job_id: int) -> Path | None:
         target.unlink(missing_ok=True)
         return None
 
+def _download_website_thumbnail(url: str, job_id: int, referer: str) -> Path | None:
+    """Fetch the original page poster with a site Referer and normalize it to JPEG."""
+    import urllib.request
+
+    folder = WORK / "thumbnails"
+    folder.mkdir(parents=True, exist_ok=True)
+    source = folder / f"job-{int(job_id)}-poster.source"
+    target = folder / f"job-{int(job_id)}-poster.jpg"
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36",
+                "Referer": referer,
+                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            content_type = str(response.headers.get("Content-Type") or "").lower()
+            payload = response.read(12 * 1024 * 1024 + 1)
+        if not content_type.startswith("image/") or not payload or len(payload) > 12 * 1024 * 1024:
+            raise ValueError("Website thumbnail response is not a supported image.")
+        source.write_bytes(payload)
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(source),
+             "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", "-y", str(target)],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        return target if target.is_file() and target.stat().st_size else None
+    except Exception:
+        target.unlink(missing_ok=True)
+        return None
+    finally:
+        source.unlink(missing_ok=True)
+
 
 async def publish_user_channel_post(
     job: dict, video_path: Path, title: str, receipt: dict,
@@ -607,12 +642,15 @@ async def publish_user_channel_post(
     # Prefer the actual Javtiful page poster. Use a local frame only if the
     # source page exposes no usable thumbnail metadata.
     fallback_thumbnail = None
-    photo = thumbnail_url or None
-    if not photo:
-        fallback_thumbnail = await asyncio.to_thread(
-            _create_video_thumbnail, video_path, job_id
+    photo = None
+    if thumbnail_url:
+        photo = await asyncio.to_thread(
+            _download_website_thumbnail, thumbnail_url, job_id,
+            str(job.get("post_url") or "https://javtiful.com/"),
         )
-        photo = fallback_thumbnail
+    if not photo:
+        photo = await asyncio.to_thread(_create_video_thumbnail, video_path, job_id)
+        fallback_thumbnail = photo
 
     targets = []
     if user_id:
