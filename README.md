@@ -1,5 +1,6 @@
 # TMJDLC
 
+[Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/TMJDLC/blob/filenext/notebooks/TMJDLC_FileNext_Colab.ipynb)
 A Python-based Javtiful downloader with a Telegram control bot and **FileNext-only video delivery**. The job queue, settings, API keys, and upload history are stored locally in SQLite.
 
 ## Features
