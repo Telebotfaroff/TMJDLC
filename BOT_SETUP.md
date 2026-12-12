@@ -40,8 +40,10 @@ Keys are stored in SQLite, not in environment variables. Multiple configured key
 - FileNext is the only video upload destination.
 - Telegram is used for bot commands, status messages, progress updates, and sending the FileNext share link.
 - No Telegram video upload, Telegram channel destination, Telegram fallback, GoFile upload, or video splitting remains.
-- The current reference uploader uses `POST https://openfile.one/api/v1/upload` with Bearer authentication and multipart form data.
-- The verified standard-upload limit is 2 GiB. Larger files fail clearly and are not split. Resumable upload support is not implemented.
+- API base: `https://videonext.in/api/v1` (legacy API hosts remain supported).
+- Files up to 90 MiB use `POST /v1/upload`; larger files use the official chunked flow: `POST /v1/uploads`, signed part PUTs, and `POST /v1/uploads/{id}/complete`.
+- Upload IDs are persisted in SQLite. On restart/retry, the bot checks `GET /v1/uploads/{id}` and skips parts already stored. Failed parts are retried individually.
+- The video is never split into multiple deliverables; FileNext assembles the chunks into one file and one share URL (documented maximum 5 TB per file).
 - Upload progress notifications are throttled; speed is not shown.
 
 ## Workers
