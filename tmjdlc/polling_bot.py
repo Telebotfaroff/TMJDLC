@@ -110,6 +110,7 @@ channel_state: dict[int, dict] = {}
 download_state: set[int] = set()
 filenext_key_input_state: set[int] = set()
 user_key_input_state: set[int] = set()
+channel_setup_state: set[int] = set()
 submission_lock = asyncio.Lock()
 resource_monitor_task: asyncio.Task | None = None
 upload_ready_event = asyncio.Event()
@@ -143,6 +144,9 @@ class BotAPIClient:
 
     async def get_me(self):
         return await self.bot.get_me()
+
+    async def get_chat_member(self, chat_id, user_id):
+        return await self.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
 
 
 app = BotAPIClient()
@@ -1170,27 +1174,69 @@ async def save_user_key_from_message(message, key: str):
 async def setchannel_cmd(client, message):
     if not message.from_user:
         return
+    uid = int(message.from_user.id)
     parts = (message.text or '').split(maxsplit=1)
-    if len(parts) == 1 or parts[1].strip().lower() in {"off", "none", "private"}:
+    if len(parts) == 1:
+        channel_setup_state.add(uid)
+        return await message.reply_text(
+            "📢 To connect a channel, simply forward any post from that channel here. "
+            "I'll detect the channel and check that I'm an administrator with permission to post.\n\n"
+            "To turn channel publishing off, send /setchannel off."
+        )
+    if parts[1].strip().lower() in {"off", "none", "private"}:
+        channel_setup_state.discard(uid)
         from tmjdlc.filenext import clear_user_channel
-        await asyncio.to_thread(clear_user_channel, queue, int(message.from_user.id))
-        return await message.reply_text("Channel publishing disabled. Completed FileNext links will be sent here in your private chat.")
+        await asyncio.to_thread(clear_user_channel, queue, uid)
+        return await message.reply_text("Channel publishing is off. Completed links will be sent in this private chat.")
+    channel_setup_state.add(uid)
+    return await message.reply_text(
+        "Please forward a post from your channel here instead of typing its username. "
+        "I'll detect the channel and verify my posting permissions."
+    )
+
+
+async def save_forwarded_channel(client, message, uid: int) -> bool:
+    """Detect a forwarded channel post and verify this bot can publish there."""
+    origin = getattr(message, "forward_origin", None)
+    chat = getattr(origin, "chat", None) if origin else None
+    # Compatibility with older Telegram forward metadata.
+    chat = chat or getattr(message, "forward_from_chat", None)
+    if not chat or getattr(chat, "type", None) != "channel":
+        await message.reply_text("I couldn't detect a channel from that message. Please forward a regular post from your channel.")
+        return False
     try:
-        chat = await client.get_chat(parts[1].strip())
-        if getattr(chat, 'type', None) != 'channel':
-            return await message.reply_text('Please provide a Telegram channel, not a group or private chat.')
         me = await client.get_me()
         member = await client.get_chat_member(chat.id, me.id)
-        if member.status not in {'administrator', 'creator'}:
-            return await message.reply_text('The bot must be an administrator in that channel.')
-        if getattr(member, 'can_post_messages', True) is False:
-            return await message.reply_text('The bot needs permission to post messages in that channel.')
+        status = str(getattr(member, "status", "")).lower()
+        if status not in {"administrator", "creator"}:
+            await message.reply_text(
+                f"I found <b>{html.escape(chat.title or str(chat.id))}</b>, but I'm not an administrator there. "
+                "Add me as an administrator with permission to post, then forward a channel post again.",
+                parse_mode=ParseMode.HTML,
+            )
+            return False
+        if getattr(member, "can_post_messages", True) is False:
+            await message.reply_text(
+                "I found your channel, but I don't have permission to post messages. Enable <b>Post Messages</b> for me and forward the post again.",
+                parse_mode=ParseMode.HTML,
+            )
+            return False
         from tmjdlc.filenext import set_user_channel
-        await asyncio.to_thread(set_user_channel, queue, int(message.from_user.id), chat.id)
-        return await message.reply_text('Destination saved: ' + html.escape(chat.title or str(chat.id)))
+        await asyncio.to_thread(set_user_channel, queue, uid, chat.id)
+        channel_setup_state.discard(uid)
+        await asyncio.to_thread(queue.flush_snapshot)
+        await message.reply_text(
+            f"✅ Channel connected: <b>{html.escape(chat.title or str(chat.id))}</b>\n"
+            "I'll publish completed FileNext posts there and send you a copy here.",
+            parse_mode=ParseMode.HTML,
+        )
+        return True
     except Exception as exc:
-        log.info('Channel configuration failed | user_id=%s | error=%s', message.from_user.id, type(exc).__name__)
-        return await message.reply_text('I could not access that channel. Check its username/ID and bot administrator posting permission.')
+        log.info("Forwarded channel verification failed | user_id=%s | error=%s", uid, type(exc).__name__)
+        await message.reply_text(
+            "I detected the channel, but couldn't verify my access. Make sure I'm added as an administrator with posting permission, then forward a post again."
+        )
+        return False
 
 async def earnings_cmd(client, message):
     if not message.from_user or int(message.from_user.id) not in ADMINS:
@@ -1221,8 +1267,8 @@ async def start_cmd(client, message):
     body = (
         "👋 <b>Welcome to the Javtiful → FileNext bot</b>\n\n"
         "1. Connect your personal FileNext API key with /setkey.\n"
-        "2. Optional: use /setchannel @channelname to also publish completed links in your channel. The bot must be an administrator there.\n"
-        "3. Send a Javtiful video URL here. Your FileNext link will be sent to this private chat; if a channel is configured, it will also be published there.\n\n"
+        "2. Optional: send /setchannel, then forward any post from your channel. I'll detect it and verify that I can post there. Use /setchannel off to disconnect it.\n"
+        "3. Send a Javtiful video URL here. Your FileNext link will always be sent to this private chat and also to your connected channel.\n\n"
         "Each user can have one active task. If global server capacity is full, new requests are declined rather than queued.\n\n"
         "Commands: /start · /setkey · /setchannel (optional; use /setchannel off to disable)"
     )
@@ -1874,8 +1920,12 @@ async def queue_single_url(message, url: str):
 
 
 async def text_handler(client, message):
-    text = (message.text or "").strip()
-    uid = message.from_user.id
+    text = (message.text or message.caption or "").strip()
+    if not message.from_user:
+        return
+    uid = int(message.from_user.id)
+    if uid in channel_setup_state:
+        return await save_forwarded_channel(client, message, uid)
     if uid in user_key_input_state:
         if text.upper() in {"CANCEL", "/CANCEL"}:
             user_key_input_state.discard(uid)
@@ -2642,7 +2692,8 @@ application.add_handler(CallbackQueryHandler(
     pattern=r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
 ))
 application.add_handler(MessageHandler(
-    filters.TEXT & filters.ChatType.PRIVATE & ~filters.COMMAND,
+    (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.DOCUMENT | filters.FORWARDED)
+    & filters.ChatType.PRIVATE & ~filters.COMMAND,
     lambda update, context: _dispatch_message(text_handler, update, context),
 ))
 
