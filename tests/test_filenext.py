@@ -68,6 +68,6 @@ def test_upload_sends_file_and_returns_verified_share_link(monkeypatch, tmp_path
 def test_file_over_2_gib_fails_without_splitting(monkeypatch, tmp_path: Path):
     source = tmp_path / "large.mp4"
     source.write_bytes(b"x")
-    monkeypatch.setattr(filenext.Path, "stat", lambda self: type("S", (), {"st_size": filenext.MAX_STANDARD_UPLOAD_BYTES + 1, "is_file": True})())
+    monkeypatch.setattr(filenext, "MAX_STANDARD_UPLOAD_BYTES", 0)
     with pytest.raises(filenext.FileNextError, match="2 GiB"):
         filenext.upload_file(FakeQueue({"filenext_api_keys": '["fn_live_' + "a" * 20 + '"]'}), source)
