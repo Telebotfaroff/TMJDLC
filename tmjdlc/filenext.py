@@ -533,9 +533,15 @@ async def upload_file_async(queue, path: str | Path, *,
 
                 # Keep the task count bounded even when a provider returns thousands
                 # of parts; workers share one keep-alive session and connection pool.
-                await asyncio.gather(*(
+                worker_results = await asyncio.gather(*(
                     part_worker() for _ in range(min(workers, len(pending)))
-                ))
+                ), return_exceptions=True)
+                worker_error = next(
+                    (item for item in worker_results if isinstance(item, BaseException)),
+                    None,
+                )
+                if worker_error:
+                    raise worker_error
                 completed = await api_request(
                     session, "POST", f"/uploads/{upload_id}/complete", key,
                     action="chunked upload completion",
