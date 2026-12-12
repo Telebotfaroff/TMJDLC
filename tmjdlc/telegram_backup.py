@@ -1,7 +1,7 @@
 """Telegram-channel backup and restore for the local SQLite database."""
 from __future__ import annotations
 
-import gzip
+import asyncio
 import io
 import logging
 import os
@@ -102,7 +102,7 @@ async def restore_from_telegram(bot, database_path: str | Path, chat_id: int) ->
         handle.write(buffer.read())
         archive = Path(handle.name)
     try:
-        restored = await __import__("asyncio").to_thread(
+        restored = await asyncio.to_thread(
             restore_backup_archive, archive, database_path, only_if_empty=True
         )
     finally:
