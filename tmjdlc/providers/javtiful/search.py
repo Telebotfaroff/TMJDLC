@@ -1,0 +1,107 @@
+"""Javtiful search results scraper."""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlencode, urljoin, urlsplit
+
+import requests
+from bs4 import BeautifulSoup
+
+BASE_URL = "https://javtiful.com"
+VIDEO_RE = re.compile(r"^/video/(\d+)(?:[-/]|$)", re.I)
+
+
+def _first_text(node, selectors: tuple[str, ...]) -> str:
+    for selector in selectors:
+        found = node.select_one(selector)
+        if found:
+            value = found.get("title") or found.get_text(" ", strip=True)
+            if value:
+                return str(value).strip()
+    return ""
+
+
+def parse_search_results(document: str, base_url: str = BASE_URL) -> tuple[list[dict[str, str]], bool]:
+    soup = BeautifulSoup(document, "lxml")
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for anchor in soup.select('a[href*="/video/"]'):
+        href = anchor.get("href", "").strip()
+        absolute = urljoin(base_url, href)
+        parsed = urlsplit(absolute)
+        match = VIDEO_RE.match(parsed.path)
+        if parsed.hostname not in {"javtiful.com", "www.javtiful.com"} or not match:
+            continue
+        video_id = match.group(1)
+        if video_id in seen:
+            continue
+        seen.add(video_id)
+        card = anchor
+        for _ in range(3):
+            parent = getattr(card, "parent", None)
+            if parent is None:
+                break
+            card = parent
+            if card.select_one("img"):
+                break
+        image = card.select_one("img") or anchor.select_one("img")
+        thumbnail = ""
+        if image:
+            thumbnail = (
+                image.get("data-src") or image.get("data-original")
+                or image.get("data-lazy-src") or image.get("src") or ""
+            ).strip()
+            if thumbnail.startswith("//"):
+                thumbnail = "https:" + thumbnail
+            elif thumbnail:
+                thumbnail = urljoin(BASE_URL, thumbnail)
+        title = (
+            anchor.get("title") or anchor.get("aria-label")
+            or _first_text(card, ("h2", "h3", ".video-title", ".title", "[title]"))
+            or (image.get("alt", "").strip() if image else "")
+        )
+        if not title:
+            title = re.sub(r"[-_]+", " ", parsed.path.rsplit("/", 1)[-1]).strip().title()
+        results.append({
+            "video_id": video_id,
+            "url": f"{BASE_URL}{parsed.path}",
+            "title": title[:250],
+            "thumbnail": thumbnail,
+        })
+    page_numbers = []
+    for link in soup.select('a[href*="page="], a[rel="next"]'):
+        href = link.get("href", "")
+        page_match = re.search(r"[?&]page=(\d+)", href)
+        if page_match:
+            page_numbers.append(int(page_match.group(1)))
+    has_next = bool(soup.select_one('a[rel="next"], .pagination .next, a.next')) or (
+        bool(page_numbers) and max(page_numbers) > 1
+    )
+    return results, has_next
+
+
+class JavtifulSearchScraper:
+    def __init__(self, *, timeout: int = 25, session: requests.Session | None = None):
+        self.timeout = timeout
+        self.session = session or requests.Session()
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        })
+
+    def search(self, query: str, page: int = 1) -> tuple[list[dict[str, str]], bool]:
+        query = query.strip()
+        if not query:
+            raise ValueError("Search keyword cannot be empty.")
+        if not 1 <= int(page) <= 1000:
+            raise ValueError("Invalid search page.")
+        params = {"q": query}
+        if int(page) > 1:
+            params["page"] = str(int(page))
+        response = self.session.get(
+            f"{BASE_URL}/search?{urlencode(params)}", timeout=self.timeout
+        )
+        response.raise_for_status()
+        results, has_next = parse_search_results(response.text, response.url)
+        # A full page is a reliable fallback when pagination links are rendered unusually.
+        return results, has_next or len(results) >= 10
