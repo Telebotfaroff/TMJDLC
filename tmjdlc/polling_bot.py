@@ -45,7 +45,7 @@ BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS", "300")))
 # Up to 40 download worker tasks are pre-created; live RAM/disk checks cap active jobs.
 MAX_WORKERS = 40
-MAX_UPLOAD_WORKERS = 4
+MAX_UPLOAD_WORKERS = 40  # Upload slots follow the same admin-selected global limit.
 MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024  # FileNext-only branch: reject files above 2 GiB.
 DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
 POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))
@@ -1055,9 +1055,7 @@ async def download_worker_loop(slot: int = 1):
             if active_global > parallel:
                 await asyncio.sleep(UPLOAD_QUEUE_POLL_SECONDS)
                 continue
-            upload_concurrency = max(1, min(MAX_UPLOAD_WORKERS, int(await asyncio.to_thread(
-                queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)
-            ) or MAX_UPLOAD_WORKERS)))
+            upload_concurrency = parallel
             upload_backlog = max(0, min(2, int(await asyncio.to_thread(
                 queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)
             ) or MAX_PENDING_UPLOADS)))
@@ -1067,7 +1065,7 @@ async def download_worker_loop(slot: int = 1):
             job = await asyncio.to_thread(
                 queue.claim, identity, LEASE,
                 max_downloading=parallel,
-                max_uploads=upload_concurrency,
+                max_uploads=parallel,
                 max_pending_uploads=upload_backlog,
                 background_download=background_download,
             )
@@ -1095,9 +1093,7 @@ async def upload_worker_loop(slot: int = 1):
     identity = f"{worker_id}-upload-{slot}"
     while True:
         try:
-            max_uploads = max(1, min(MAX_UPLOAD_WORKERS, int(await asyncio.to_thread(
-                queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)
-            ) or MAX_UPLOAD_WORKERS)))
+            max_uploads = parallel
             if slot > max_uploads:
                 await asyncio.sleep(UPLOAD_QUEUE_POLL_SECONDS)
                 continue
@@ -1471,17 +1467,13 @@ async def start_cmd(client, message):
 
 
 async def render_dashboard(target, *, edit: bool = False):
-    counts, upload_workers, download_workers = await asyncio.gather(
-        asyncio.to_thread(queue.counts),
-        asyncio.to_thread(queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)),
-        asyncio.to_thread(queue.get_setting, "download_concurrency", str(MAX_WORKERS)),
-    )
+    counts = await asyncio.to_thread(queue.counts)
     usage = shutil.disk_usage(WORK)
     free_gb, total_gb, used_gb = usage.free / 1024**3, usage.total / 1024**3, usage.used / 1024**3
     downloads, uploads = int(counts.get("downloading", 0) or 0), int(counts.get("uploading", 0) or 0)
     ready, queued = int(counts.get("ready", 0) or 0), int(counts.get("queued", 0) or 0)
-    download_limit = max(1, int(download_workers or MAX_WORKERS))
-    upload_limit = max(1, int(upload_workers or MAX_UPLOAD_WORKERS))
+    download_limit = max(1, parallel)
+    upload_limit = max(1, parallel)
     active = downloads + uploads + ready
     state_label, state_icon = ("WORKING", "🟢") if active else (("QUEUED", "🟡") if queued else ("IDLE", "⚪"))
     lines = [
@@ -1847,13 +1839,12 @@ async def queue_cmd(client, message):
 
 
 async def render_processes(target, *, edit: bool = False):
-    counts, jobs, upload_concurrency, upload_backlog = await asyncio.gather(
+    counts, jobs, upload_backlog = await asyncio.gather(
         asyncio.to_thread(queue.counts),
         asyncio.to_thread(queue.list_active_jobs, 100),
-        asyncio.to_thread(queue.get_setting, "upload_concurrency", "1"),
         asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)),
     )
-    upload_concurrency = max(1, min(MAX_UPLOAD_WORKERS, int(upload_concurrency or MAX_UPLOAD_WORKERS)))
+    upload_concurrency = parallel
     upload_backlog = max(0, min(2, int(upload_backlog or 0)))
     downloading = [job for job in jobs if job.get("status") == "downloading"]
     uploading = [job for job in jobs if job.get("status") == "uploading"]
@@ -2019,31 +2010,27 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
     if check_access and await deny(message):
         return
     from tmjdlc.filenext import list_api_keys
-    upload_concurrency, upload_backlog, background_download = await asyncio.gather(
-        asyncio.to_thread(queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)),
+    upload_backlog, background_download = await asyncio.gather(
         asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)),
         asyncio.to_thread(queue.get_setting, "background_download", "true"),
     )
-    upload_concurrency = max(1, min(MAX_UPLOAD_WORKERS, int(upload_concurrency or MAX_UPLOAD_WORKERS)))
+    upload_concurrency = parallel
     upload_backlog = max(0, min(2, int(upload_backlog or 0)))
     background_download = str(background_download).lower() in {"1", "true", "yes", "on"}
     key_count = len(await asyncio.to_thread(list_api_keys, queue))
     if section == "workers":
         body = (
             "⚙️ <b>WORKERS & PERFORMANCE</b>\n\n"
-            f"⬇️ Download workers <b>{parallel}/{MAX_WORKERS}</b>\n"
-            f"☁️ FileNext workers <b>{upload_concurrency}/{MAX_UPLOAD_WORKERS}</b>\n"
+            f"⬇️ Download workers <b>{parallel}/{MAX_WORKERS}</b>\\n"
+            f"☁️ FileNext upload workers <b>{parallel}/{MAX_WORKERS}</b>\\n"
+            f"🎛 One global limit controls each pool\\n"
             f"📦 Ready buffer <b>{upload_backlog} per worker</b>\n"
             f"🚀 Background pre-download <b>{'ON' if background_download else 'OFF'}</b>"
         )
         rows = [
-            [InlineKeyboardButton("− Download", callback_data="settings:workers:down"),
-             InlineKeyboardButton(f"Downloads · {parallel}/{MAX_WORKERS}", callback_data="settings:workers:show"),
-             InlineKeyboardButton("+ Download", callback_data="settings:workers:up")],
-            [InlineKeyboardButton(f"{n} uploads" + (" ✓" if upload_concurrency == n else ""),
-                                  callback_data=f"settings:uploads:{n}") for n in (1, 2)],
-            [InlineKeyboardButton(f"{n} uploads" + (" ✓" if upload_concurrency == n else ""),
-                                  callback_data=f"settings:uploads:{n}") for n in (3, 4)],
+            [InlineKeyboardButton("− Global limit", callback_data="settings:workers:down"),
+             InlineKeyboardButton(f"Limit · {parallel}", callback_data="settings:workers:show"),
+             InlineKeyboardButton("+ Global limit", callback_data="settings:workers:up")],
             [InlineKeyboardButton(f"Buffer {n}" + (" ✓" if upload_backlog == n else ""),
                                   callback_data=f"settings:backlog:{n}") for n in (0, 1, 2)],
             [InlineKeyboardButton("Background pre-download · " + ("ON" if background_download else "OFF"),
@@ -2145,15 +2132,24 @@ def get_min_free_disk_gb() -> float:
     return max(5.0, min(1024.0, configured))
 
 
+def configured_global_task_limit() -> int:
+    """Return the admin-selected per-pool concurrency ceiling."""
+    try:
+        value = int(queue.get_setting("global_task_limit", str(MAX_WORKERS)))
+    except (TypeError, ValueError, OverflowError):
+        value = MAX_WORKERS
+    return max(1, min(MAX_WORKERS, value))
+
+
 def detect_global_task_limit() -> int:
-    """Conservative live concurrency cap based on available RAM and free disk."""
+    """Apply RAM and disk safety caps to the admin-selected worker limit."""
     gib = 1024 ** 3
     available_ram = _available_ram_bytes()
     free_disk = shutil.disk_usage(WORK).free
     ram_slots = max(0, (available_ram - 2 * gib) // (2 * gib))
     reserve_bytes = int(get_min_free_disk_gb() * gib)
     disk_slots = max(0, (free_disk - reserve_bytes) // (2 * gib))
-    return int(max(0, min(MAX_WORKERS, ram_slots, disk_slots)))
+    return int(max(0, min(configured_global_task_limit(), ram_slots, disk_slots)))
 
 
 async def resource_monitor_loop():
@@ -2522,13 +2518,7 @@ async def callback_handler(client, callback):
             client, callback.message, check_access=False, edit=True, section="storage"
         )
     if data.startswith("settings:uploads:"):
-        value = int(data.rsplit(":", 1)[-1])
-        if value not in {1, 2, 3, 4}:
-            return await callback.answer("Choose between 1 and 4 uploads.", show_alert=True)
-        await asyncio.to_thread(queue.set_setting, "upload_concurrency", str(value))
-        await asyncio.to_thread(queue.flush_snapshot)
-        await callback.answer(f"Simultaneous uploads set to {value}.")
-        return await settings_cmd(client, callback.message, check_access=False, edit=True, section="workers")
+        return await callback.answer("Uploads now follow the global task limit.", show_alert=True)
     if data == "settings:background_download:toggle":
         current = str(await asyncio.to_thread(
             queue.get_setting, "background_download", "true"
@@ -2553,15 +2543,17 @@ async def callback_handler(client, callback):
         return await settings_cmd(client, callback.message, check_access=False, edit=True, section="workers")
     if data.startswith("settings:workers:"):
         direction = data.rsplit(":", 1)[-1]
+        configured = configured_global_task_limit()
         if direction == "up":
-            parallel = min(MAX_WORKERS, parallel + 1)
+            configured = min(MAX_WORKERS, configured + 1)
         elif direction == "down":
-            parallel = max(1, parallel - 1)
-        await asyncio.to_thread(queue.set_setting, "download_concurrency", str(parallel))
+            configured = max(1, configured - 1)
+        await asyncio.to_thread(queue.set_setting, "global_task_limit", str(configured))
         await asyncio.to_thread(queue.flush_snapshot)
+        parallel = detect_global_task_limit()
         async with condition:
             condition.notify_all()
-        await callback.answer(f"Worker concurrency: {parallel}")
+        await callback.answer(f"Saved {configured} per pool; current safe capacity is {parallel} per pool.")
         return await settings_cmd(client, callback.message, check_access=False, edit=True, section="workers")
     if data == "queue:cancel_queued":
         count = await asyncio.to_thread(queue.cancel_queued)
@@ -3159,15 +3151,13 @@ async def on_start(application):
     if not await asyncio.to_thread(queue.get_setting, "min_free_disk_gb", ""):
         await asyncio.to_thread(queue.set_setting, "min_free_disk_gb", str(MIN_FREE_DISK_GB))
         await asyncio.to_thread(queue.flush_snapshot)
-    if not await asyncio.to_thread(queue.get_setting, "download_concurrency", ""):
-        await asyncio.to_thread(queue.set_setting, "download_concurrency", str(MAX_WORKERS))
-    if not await asyncio.to_thread(queue.get_setting, "upload_concurrency", ""):
-        configured_uploads = max(1, min(MAX_UPLOAD_WORKERS, int(os.getenv("TMJDLC_UPLOAD_CONCURRENCY", str(MAX_UPLOAD_WORKERS)))))
-        await asyncio.to_thread(queue.set_setting, "upload_concurrency", str(configured_uploads))
-    # One-time migration: existing installations previously capped at two upload workers.
-    if await asyncio.to_thread(queue.get_setting, "upload_concurrency_v2", "false") != "true":
-        await asyncio.to_thread(queue.set_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS))
-        await asyncio.to_thread(queue.set_setting, "upload_concurrency_v2", "true")
+    if not await asyncio.to_thread(queue.get_setting, "global_task_limit", ""):
+        legacy_limit = await asyncio.to_thread(queue.get_setting, "download_concurrency", str(MAX_WORKERS))
+        try:
+            migrated_limit = max(1, min(MAX_WORKERS, int(legacy_limit or MAX_WORKERS)))
+        except (TypeError, ValueError, OverflowError):
+            migrated_limit = MAX_WORKERS
+        await asyncio.to_thread(queue.set_setting, "global_task_limit", str(migrated_limit))
         await asyncio.to_thread(queue.flush_snapshot)
     if not await asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", ""):
         await asyncio.to_thread(queue.set_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS))
