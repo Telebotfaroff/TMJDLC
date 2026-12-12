@@ -26,6 +26,7 @@ from telegram.ext import (
 from telegram import InlineKeyboardMarkup as TelegramInlineKeyboardMarkup
 
 from tmjdlc.bot_queue import JobQueue
+from tmjdlc.telegram_backup import backup_to_telegram, restore_from_telegram
 from tmjdlc.providers.javtiful import JavtifulProvider
 from tmjdlc.providers.javtiful.channel import JavtifulChannelScraper
 
@@ -39,6 +40,7 @@ log = logging.getLogger("tmjdlc.telegram")
 TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
 ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
+BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS", "1800")))
 # Four download worker tasks are pre-created; the runtime setting activates 1–4.
 MAX_WORKERS = 4
 MAX_UPLOAD_WORKERS = 4
@@ -97,6 +99,7 @@ queue = JobQueue(max_attempts=int(os.getenv("TMJDLC_JOB_MAX_ATTEMPTS", "3")))
 WORK.mkdir(parents=True, exist_ok=True)
 worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
 workers: list[asyncio.Task] = []
+backup_task: asyncio.Task | None = None
 parallel = MAX_WORKERS
 active = 0
 condition = asyncio.Condition()
@@ -1852,10 +1855,31 @@ async def register_telegram_commands(client):
     log.info("Telegram command menu registered | commands=%s", len(commands))
 
 
+async def _telegram_backup_loop(bot):
+    while True:
+        try:
+            await backup_to_telegram(bot, queue.db_path, BACKUP_CHAT_ID)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Automatic Telegram SQLite backup failed; will retry next interval.")
+        await asyncio.sleep(BACKUP_INTERVAL_SECONDS)
+
+
 async def on_start(application):
+    global backup_task
     client = application.bot
     app.bot = client
     await register_telegram_commands(client)
+    # Restore before queue initialization and before any worker starts.
+    try:
+        restored = await restore_from_telegram(client, queue.db_path, BACKUP_CHAT_ID)
+        if restored:
+            log.info("Telegram backup restore completed before queue startup.")
+    except Exception:
+        log.exception("Telegram SQLite restore failed; preserving local database and continuing.")
+        if not queue.db_path.exists() or queue.db_path.stat().st_size == 0:
+            raise
     await asyncio.to_thread(queue.initialize)
     if not await asyncio.to_thread(queue.get_setting, "download_concurrency", ""):
         await asyncio.to_thread(queue.set_setting, "download_concurrency", str(MAX_WORKERS))
@@ -1896,14 +1920,27 @@ async def on_start(application):
     me = await client.get_me()
     log.info("Telegram Bot API started | bot_id=%s | username=@%s | admins=%s",
              me.id, me.username, sorted(ADMINS))
+    backup_task = asyncio.create_task(
+        _telegram_backup_loop(client), name="tmjdlc-telegram-sqlite-backup"
+    )
 
 
-async def on_stop(client):
+async def on_stop(application):
+    global backup_task
+    bot = getattr(application, "bot", application)
+    if backup_task:
+        backup_task.cancel()
+        await asyncio.gather(backup_task, return_exceptions=True)
+        backup_task = None
     for task in workers:
         task.cancel()
     if workers:
         await asyncio.gather(*workers, return_exceptions=True)
     await asyncio.to_thread(queue.flush_snapshot)
+    try:
+        await backup_to_telegram(bot, queue.db_path, BACKUP_CHAT_ID)
+    except Exception:
+        log.exception("Final Telegram SQLite backup failed during shutdown.")
     log.info("TMJDLC workers stopped.")
 
 
