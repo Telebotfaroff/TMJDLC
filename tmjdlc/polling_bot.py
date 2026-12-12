@@ -1223,23 +1223,26 @@ async def help_cmd(client, message):
     if await deny(message):
         return
     body = (
-        "🎬 <b>TMJDLC Help</b>\n\n"
-        "<b>Your account</b>\n"
-        "• /setkey — connect or replace your personal FileNext API key\n"
-        "• /setchannel — connect a channel by forwarding one of its posts\n"
-        "• /setchannel off — disconnect your channel\n"
-        "• /samples — choose sample screenshots with ON/OFF buttons\n\n"
-        "<b>Downloads</b>\n"
-        "• /search KEYWORD — search Javtiful and download a result\n• Send a Javtiful video URL directly to start a download\n"
-        "• Each user can have one active task. Admin-configured global limit applies independently to downloads and FileNext uploads, subject to RAM and disk safety.\n\n"
-        "<b>Admin commands</b>\n"
-        "• /dl URL · /batch URL · /queue · /cancel JOB_ID · /retry JOB_ID\n"
-        "• /settings · /panel · /processes · /storage · /system\n"
-        "• /addkey · /keys · /delkey · /earnings\n\n"
-        "Videos are delivered only to FileNext. Files above 2 GiB are rejected without splitting."
+        "🎬 <b>TMJDLC · QUICK HELP</b>\n"
+        "<i>Everything you need to send a video and receive a FileNext link.</i>\n\n"
+        "👤 <b>YOUR ACCOUNT</b>\n"
+        "• <code>/setkey</code> — connect or replace your FileNext API key\n"
+        "• <code>/setchannel</code> — publish completed posts to your channel\n"
+        "• <code>/setchannel off</code> — disconnect your channel\n"
+        "• <code>/samples</code> — turn preview screenshots ON or OFF\n\n"
+        "⬇️ <b>DOWNLOADS</b>\n"
+        "• <code>/search KEYWORD</code> — find a Javtiful video\n"
+        "• <i>Or simply send a Javtiful video URL.</i>\n"
+        "• One active download per user, plus up to <b>5 waiting jobs</b>.\n"
+        "• Your jobs start automatically as capacity becomes available.\n\n"
+        "☁️ <b>DELIVERY</b>\n"
+        "Videos are uploaded to <b>FileNext only</b>. Files above <b>2 GiB</b> are rejected; splitting is disabled.\n\n"
+        "🛠 <b>ADMIN COMMANDS</b>\n"
+        "<code>/dl</code> · <code>/batch</code> · <code>/queue</code> · <code>/cancel</code> · <code>/retry</code>\n"
+        "<code>/settings</code> · <code>/panel</code> · <code>/processes</code> · <code>/storage</code> · <code>/system</code>\n"
+        "<code>/addkey</code> · <code>/keys</code> · <code>/delkey</code> · <code>/earnings</code>"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
-
 
 async def render_samples_settings(target, uid: int, *, edit: bool = False):
     current = str(await asyncio.to_thread(
@@ -1452,21 +1455,22 @@ async def start_cmd(client, message):
     if not message.from_user:
         return
     body = (
-        "👋 <b>Welcome!</b>\n"
-        "Turn Javtiful videos into FileNext share links.\n\n"
-        "<b>How to use</b>\n"
-        "1️⃣ Connect your FileNext API key with /setkey.\n"
-        "2️⃣ Send a Javtiful video link, or search with /search KEYWORD.\n"
-        "3️⃣ I'll download the video, upload it to your FileNext account, and send the share link here.\n\n"
-        "<b>Your queue</b>\n"
-        "• 1 active download at a time.\n"
-        "• Up to 5 more videos waiting in your personal queue.\n"
-        "• Downloads start automatically when a slot is free.\n\n"
-        "📢 Optional: use /setchannel to also publish completed links to your Telegram channel.\n\n"
-        "Use /help to see your commands."
+        "👋 <b>Welcome to TMJDLC</b>\n"
+        "<i>Your Javtiful-to-FileNext link assistant.</i>\n\n"
+        "<blockquote>Send a Javtiful video URL or search by keyword. I'll handle the download and FileNext upload, then deliver your share link.</blockquote>\n\n"
+        "✨ <b>GET STARTED</b>\n"
+        "1. Connect your FileNext key with <code>/setkey</code>.\n"
+        "2. Send a Javtiful video URL, or use <code>/search KEYWORD</code>.\n"
+        "3. Receive your FileNext share link when processing finishes.\n\n"
+        "📋 <b>YOUR QUEUE</b>\n"
+        "• <b>1 active download</b> at a time.\n"
+        "• <b>Up to 5 waiting videos</b> in your personal queue.\n"
+        "• Waiting jobs start automatically when a slot opens.\n\n"
+        "📢 <b>OPTIONAL</b>\n"
+        "Use <code>/setchannel</code> to publish completed posts to your Telegram channel too.\n\n"
+        "<i>Need a hand? Send /help for commands and setup.</i>"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
-
 
 async def render_dashboard(target, *, edit: bool = False):
     counts = await asyncio.to_thread(queue.counts)
@@ -3254,6 +3258,7 @@ async def telegram_application_error_handler(update, context):
 application = (
     ApplicationBuilder()
     .token(TOKEN)
+    .defaults(Defaults(parse_mode=ParseMode.HTML))
     .get_updates_connect_timeout(15)
     .get_updates_read_timeout(30)
     .get_updates_write_timeout(20)
