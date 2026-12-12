@@ -266,7 +266,7 @@ async def download_job(job: dict, identity: str):
                 parse_mode=ParseMode.HTML, disable_web_page_preview=False,
             )
             if notice:
-                chat_id, message_id = notice.chat.id, notice.id
+                chat_id, message_id = notice.chat.id, notice.message_id
                 await asyncio.to_thread(queue.set_status_message, jid, chat_id, message_id)
                 await refresh_live_dashboard(chat_id)
             else:
@@ -402,7 +402,7 @@ async def process_job(job: dict, identity: str):
         try:
             notice = await send_telegram_message(int(notify_chat), f"🆕 Job #{jid} · {vid} queued for processing.")
             if notice:
-                chat_id, message_id = notice.chat.id, notice.id
+                chat_id, message_id = notice.chat.id, notice.message_id
                 await asyncio.to_thread(queue.set_status_message, jid, chat_id, message_id)
         except Exception:
             log.exception("Could not create initial status message for job=%s", jid)
@@ -1320,7 +1320,7 @@ async def queue_single_url(message, url: str):
     job, created = await asyncio.to_thread(
         queue.enqueue, match.group(1), url, 720,
         requested_by=message.from_user.id, status_chat_id=status.chat.id,
-        status_message_id=status.id,
+        status_message_id=status.message_id,
     )
     await status.edit_text(
         f"{'🕒 Added to queue' if created else '⏭ Already exists'} · <code>{match.group(1)}</code>\n"
@@ -1656,7 +1656,7 @@ async def callback_handler(client, callback):
         status = await callback.message.reply_text("🔁 Requeueing failed job…")
         job, created = await asyncio.to_thread(
             queue.enqueue, old["video_id"], old["post_url"], 720,
-            requested_by=uid, status_chat_id=status.chat.id, status_message_id=status.id)
+            requested_by=uid, status_chat_id=status.chat.id, status_message_id=status.message_id)
         await callback.answer("Retry queued." if created else "Job already queued.")
         await status.edit_text(f"🔁 Job #{job['id']} · {html.escape(str(job['status']))}")
         return await render_queue(callback.message, edit=True)
@@ -1740,7 +1740,7 @@ async def dl_cmd(client, message):
     job, created = await asyncio.to_thread(
         queue.enqueue, match.group(1), url, 720,
         requested_by=message.from_user.id, status_chat_id=status.chat.id,
-        status_message_id=status.id,
+        status_message_id=status.message_id,
     )
     await status.edit_text(f"{'🕒 Queued' if created else '⏭ Already exists'} {match.group(1)} (job #{job['id']}, {job['status']}).")
 
@@ -1770,7 +1770,7 @@ async def retry_cmd(client, message):
     job, _ = await asyncio.to_thread(
         queue.enqueue, old["video_id"], old["post_url"], old["quality"],
         requested_by=message.from_user.id, status_chat_id=status.chat.id,
-        status_message_id=status.id,
+        status_message_id=status.message_id,
     )
     await status.edit_text(f"🕒 Requeued {old['video_id']} (job #{job['id']}).")
 
