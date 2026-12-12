@@ -456,7 +456,6 @@ async def download_job(job: dict, identity: str):
                 f"🎬 <b>{html.escape(title)}</b>\n"
                 f"🆔 Video: <code>{html.escape(vid)}</code>\n"
                 "🟡 Status: <b>Preparing source</b>\n"
-                f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\n'
                 "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
                 "This message will update automatically."
             )
@@ -2213,7 +2212,6 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
             f"🆔 Video ID: <code>{html.escape(match.group(1))}</code>\n"
             "🟡 Status: <b>Preparing download</b>\n"
             "👤 Your active task: <b>1/1</b>\n"
-            f'🔗 <a href="{html.escape(url, quote=True)}">Open Javtiful video</a>\n'
             "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
             "Live progress will appear in this message."
         )
@@ -2827,98 +2825,182 @@ async def search_cmd(client, message):
 search_sessions: dict[int, dict] = {}
 
 
-async def render_search_page(client, pager_message, uid: int, query: str, page: int,
-                             results: list[dict], has_next: bool):
-    session = search_sessions.setdefault(uid, {})
-    old_ids = session.get("card_message_ids", [])
-    for message_id in old_ids:
+def _search_result_keyboard(uid: int, can_previous: bool, can_next: bool):
+    rows = [[InlineKeyboardButton("⬇️ Download", callback_data=f"search:download:{uid}")]]
+    navigation = []
+    if can_previous:
+        navigation.append(InlineKeyboardButton("◀️ Previous", callback_data=f"search:move:{uid}:prev"))
+    if can_next:
+        navigation.append(InlineKeyboardButton("Next ▶️", callback_data=f"search:move:{uid}:next"))
+    if navigation:
+        rows.append(navigation)
+    return InlineKeyboardMarkup(rows)
+
+
+async def render_search_result(client, message, uid: int):
+    """Render exactly one search result in one replaceable Telegram message."""
+    session = search_sessions.get(uid) or {}
+    results = session.get("results") or []
+    index = int(session.get("index", 0))
+    if not results or not 0 <= index < len(results):
+        return
+    item = results[index]
+    title = html.escape(str(item.get("title") or "Untitled result"))
+    caption = f"🎬 <b>{title}</b>\n<code>{index + 1} / {len(results)}</code>"
+    keyboard = _search_result_keyboard(
+        uid, index > 0 or int(session.get("page", 1)) > 1,
+        index + 1 < len(results) or bool(session.get("has_next")),
+    )
+    photo = None
+    if item.get("thumbnail"):
         try:
-            await client.delete_message(chat_id=pager_message.chat.id, message_id=message_id)
-        except Exception:
-            pass
-    session.update({"query": query, "page": page, "results": results,
-                    "card_message_ids": [], "pager_message_id": pager_message.message_id})
-    if not results:
-        return await pager_message.edit_text(
-            f"🔎 No Javtiful results found for <b>{html.escape(query)}</b>.",
-            parse_mode=ParseMode.HTML, reply_markup=None,
-        )
-    for index, item in enumerate(results):
-        title = html.escape(item.get("title") or item["url"])
-        caption = f"🎬 <b>{title}</b>"
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("⬇️ Download", callback_data=f"search:download:{uid}:{page}:{index}")
-        ]])
-        try:
-            if item.get("thumbnail"):
-                from tmjdlc.providers.javtiful.search import fetch_thumbnail_bytes
-                image_bytes = await asyncio.to_thread(
-                    fetch_thumbnail_bytes, item["thumbnail"]
-                )
-                photo = BytesIO(image_bytes)
-                photo.name = f"javtiful-{item.get('video_id', index)}.jpg"
-                sent = await client.send_photo(
-                    chat_id=pager_message.chat.id, photo=photo,
-                    caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
+            from tmjdlc.providers.javtiful.search import fetch_thumbnail_bytes
+            image_bytes = await asyncio.to_thread(fetch_thumbnail_bytes, item["thumbnail"])
+            photo = BytesIO(image_bytes)
+            photo.name = f"javtiful-{item.get('video_id', index)}.jpg"
+        except Exception as exc:
+            log.info("Could not fetch Javtiful search thumbnail; using text card: %s", exc)
+
+    is_photo = bool(getattr(message, "photo", None))
+    try:
+        if photo is not None:
+            media = InputMediaPhoto(media=photo, caption=caption, parse_mode=ParseMode.HTML)
+            if is_photo:
+                await client.edit_message_media(
+                    chat_id=message.chat.id, message_id=message.message_id,
+                    media=media, reply_markup=keyboard,
                 )
             else:
-                sent = await client.send_message(
-                    chat_id=pager_message.chat.id, text=caption,
+                sent = await client.send_photo(
+                    chat_id=message.chat.id, photo=photo, caption=caption,
                     parse_mode=ParseMode.HTML, reply_markup=keyboard,
                 )
-            session["card_message_ids"].append(sent.message_id)
-        except Exception as exc:
-            log.info("Could not send Javtiful result thumbnail; sending text card: %s", exc)
-            sent = await client.send_message(
-                chat_id=pager_message.chat.id, text=f"{caption}\n{html.escape(item['url'])}",
-                parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                try:
+                    await client.delete_message(chat_id=message.chat.id, message_id=message.message_id)
+                except Exception:
+                    pass
+                session["message_id"] = sent.message_id
+                return sent
+        else:
+            if is_photo:
+                sent = await client.send_message(
+                    chat_id=message.chat.id, text=caption,
+                    parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                )
+                try:
+                    await client.delete_message(chat_id=message.chat.id, message_id=message.message_id)
+                except Exception:
+                    pass
+                session["message_id"] = sent.message_id
+                return sent
+            await client.edit_message_text(
+                chat_id=message.chat.id, message_id=message.message_id,
+                text=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
             )
-            session["card_message_ids"].append(sent.message_id)
-    nav = []
-    if page > 1:
-        nav.append(InlineKeyboardButton("◀️ Previous", callback_data=f"search:page:{uid}:{page - 1}"))
-    if has_next:
-        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"search:page:{uid}:{page + 1}"))
-    text = f"🔎 <b>Javtiful search:</b> {html.escape(query)}\nPage <b>{page}</b> · {len(results)} result(s)"
-    await pager_message.edit_text(
-        text, parse_mode=ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([nav]) if nav else None,
+        session["message_id"] = message.message_id
+        return message
+    except Exception as exc:
+        log.warning("Could not render Javtiful search result | uid=%s | %s", uid, exc)
+        raise
+
+
+async def search_cmd(client, message):
+    if not message.from_user:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        return await message.reply_text("🔎 Usage: /search KEYWORD\nExample: /search PPPE-465")
+    query = parts[1].strip()[:120]
+    status = await message.reply_text(
+        f"🔎 Searching Javtiful for <b>{html.escape(query)}</b>…",
+        parse_mode=ParseMode.HTML,
     )
+    uid = int(message.from_user.id)
+    try:
+        from tmjdlc.providers.javtiful.search import JavtifulSearchScraper
+        results, has_next = await asyncio.to_thread(JavtifulSearchScraper().search, query, 1)
+        if not results:
+            search_sessions[uid] = {"query": query, "page": 1, "results": [], "index": 0, "has_next": False}
+            return await status.edit_text(
+                f"🔎 No results found for <b>{html.escape(query)}</b>.",
+                parse_mode=ParseMode.HTML, reply_markup=None,
+            )
+        search_sessions[uid] = {
+            "query": query, "page": 1, "results": results,
+            "index": 0, "has_next": has_next, "message_id": status.message_id,
+        }
+        await render_search_result(client, status, uid)
+    except Exception as exc:
+        log.warning("Javtiful search failed | query=%s | %s", query, exc)
+        await status.edit_text(f"Search failed: {html.escape(str(exc)[:300])}")
 
 
 async def search_callback(client, callback, uid: int, data: str):
     parts = data.split(":")
-    if len(parts) < 4:
+    if len(parts) < 3:
         return await callback.answer("Invalid search action.", show_alert=True)
     if int(parts[2]) != uid:
         return await callback.answer("This search belongs to another user.", show_alert=True)
+    session = search_sessions.get(uid) or {}
     if parts[1] == "download":
-        if len(parts) != 5:
-            return await callback.answer("Invalid result.", show_alert=True)
-        page, index = int(parts[3]), int(parts[4])
-        session = search_sessions.get(uid) or {}
-        if session.get("page") != page or not 0 <= index < len(session.get("results", [])):
+        if len(parts) != 3 or not session.get("results"):
+            return await callback.answer("This search has expired. Run /search again.", show_alert=True)
+        index = int(session.get("index", 0))
+        if not 0 <= index < len(session["results"]):
             return await callback.answer("This result has expired. Run /search again.", show_alert=True)
         url = session["results"][index]["url"]
         await callback.answer("Starting FileNext download…")
         return await queue_single_url(callback.message, url, requested_by=uid)
-    if parts[1] == "page":
-        if len(parts) != 4:
-            return await callback.answer("Invalid page.", show_alert=True)
-        page = int(parts[3])
-        session = search_sessions.get(uid) or {}
-        query = session.get("query")
-        if not query or page < 1:
+    if parts[1] == "move":
+        if len(parts) != 4 or parts[3] not in {"next", "prev"} or not session.get("query"):
             return await callback.answer("Search expired. Run /search again.", show_alert=True)
-        await callback.answer("Loading results…")
-        try:
-            from tmjdlc.providers.javtiful.search import JavtifulSearchScraper
-            results, has_next = await asyncio.to_thread(JavtifulSearchScraper().search, query, page)
-            return await render_search_page(client, callback.message, uid, query, page, results, has_next)
-        except Exception as exc:
-            return await callback.message.edit_text(f"Could not load page: {html.escape(str(exc)[:250])}")
+        direction = parts[3]
+        page = int(session.get("page", 1))
+        index = int(session.get("index", 0))
+        results = session.get("results") or []
+        if direction == "next":
+            if index + 1 < len(results):
+                session["index"] = index + 1
+            elif session.get("has_next"):
+                try:
+                    from tmjdlc.providers.javtiful.search import JavtifulSearchScraper
+                    new_page = page + 1
+                    new_results, has_next = await asyncio.to_thread(
+                        JavtifulSearchScraper().search, session["query"], new_page
+                    )
+                    if not new_results:
+                        session["has_next"] = False
+                        return await callback.answer("No more results.", show_alert=True)
+                    session.update({"page": new_page, "results": new_results, "index": 0, "has_next": has_next})
+                except Exception as exc:
+                    log.warning("Could not load next Javtiful search page: %s", exc)
+                    return await callback.answer("Could not load more results. Try again.", show_alert=True)
+            else:
+                return await callback.answer("No more results.", show_alert=True)
+        else:
+            if index > 0:
+                session["index"] = index - 1
+            elif page > 1:
+                try:
+                    from tmjdlc.providers.javtiful.search import JavtifulSearchScraper
+                    previous_page = page - 1
+                    previous_results, _ = await asyncio.to_thread(
+                        JavtifulSearchScraper().search, session["query"], previous_page
+                    )
+                    if not previous_results:
+                        return await callback.answer("Previous results are unavailable.", show_alert=True)
+                    session.update({
+                        "page": previous_page, "results": previous_results,
+                        "index": len(previous_results) - 1, "has_next": True,
+                    })
+                except Exception as exc:
+                    log.warning("Could not load previous Javtiful search page: %s", exc)
+                    return await callback.answer("Could not load previous results. Try again.", show_alert=True)
+            else:
+                return await callback.answer("This is the first result.", show_alert=True)
+        await callback.answer()
+        return await render_search_result(client, callback.message, uid)
     return await callback.answer("Unknown search action.", show_alert=True)
-
 
 
 async def dl_cmd(client, message):
