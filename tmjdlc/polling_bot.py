@@ -54,8 +54,8 @@ WORK = Path(os.getenv("TMJDLC_WORK_DIR", "/content/tmjdlc-bot"))
 MIN_FREE_DISK_GB = float(os.getenv("TMJDLC_MIN_FREE_DISK_GB", "3"))
 AUTO_CLEAN = os.getenv("TMJDLC_AUTO_CLEAN", "true").strip().lower() in {"1", "true", "yes", "on"}
 PROGRESS_STEP = max(1, int(os.getenv("TMJDLC_NOTIFY_PROGRESS_STEP", "5")))
-PROGRESS_INTERVAL_SECONDS = max(3.0, float(os.getenv("TMJDLC_NOTIFY_INTERVAL_SECONDS", "5")))
-CHAT_EDIT_INTERVAL_SECONDS = max(4.0, float(os.getenv("TMJDLC_CHAT_EDIT_INTERVAL_SECONDS", "4.0")))
+PROGRESS_INTERVAL_SECONDS = max(4.0, float(os.getenv("TMJDLC_NOTIFY_INTERVAL_SECONDS", "5")))
+
 VIDEO_ID = re.compile(r"/video/(\d+)", re.I)
 CHANNEL_URL = re.compile(r"https?://(?:www\.)?javtiful\.com/channel/[\w-]+/?(?:\?[^\s]*)?", re.I)
 
@@ -112,8 +112,6 @@ upload_ready_event = asyncio.Event()
 # Per-job progress and completion messages remain enabled during normal processing.
 progress_notifications_enabled = True
 _status_edit_locks: dict[tuple[int, int], asyncio.Lock] = {}
-_chat_status_edit_locks: dict[int, asyncio.Lock] = {}
-_chat_status_edit_last_sent: dict[int, float] = {}
 # One consolidated progress message per admin chat; original per-job message IDs
 # are retained only as keys for their individual progress blocks.
 _universal_status_message_ids: dict[int, int] = {}
@@ -275,30 +273,21 @@ async def status_edit(chat_id: int | None, message_id: int | None, text: str) ->
     if not chat_id or not message_id or not progress_notifications_enabled:
         return
     key = (int(chat_id), int(message_id))
-    chat_lock = _chat_status_edit_locks.setdefault(key[0], asyncio.Lock())
-    async with chat_lock:
-        delay = CHAT_EDIT_INTERVAL_SECONDS - (
-            time.monotonic() - _chat_status_edit_last_sent.get(key[0], 0.0)
-        )
-        if delay > 0:
-            await asyncio.sleep(delay)
-        message_lock = _status_edit_locks.setdefault(key, asyncio.Lock())
-        async with message_lock:
-            try:
-                await edit_telegram_message(
-                    key[0], key[1], str(text), parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
-                )
-                _chat_status_edit_last_sent[key[0]] = time.monotonic()
-            except Exception as exc:
-                _chat_status_edit_last_sent[key[0]] = time.monotonic()
-                message = str(exc).lower()
-                if 'message is not modified' in message:
-                    return
-                log.warning(
-                    'Could not update job status message | chat_id=%s message_id=%s: %s',
-                    key[0], key[1], exc,
-                )
+    lock = _status_edit_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        try:
+            await edit_telegram_message(
+                key[0], key[1], str(text), parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            message = str(exc).lower()
+            if 'message is not modified' in message:
+                return
+            log.warning(
+                'Could not update job status message | chat_id=%s message_id=%s: %s',
+                key[0], key[1], exc,
+            )
 
 
 async def refresh_live_dashboard(chat_id: int) -> None:
