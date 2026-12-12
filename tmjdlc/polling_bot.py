@@ -1,4 +1,4 @@
-"""TMJDLC admin bot using WZGram MTProto clients for high-throughput uploads."""
+"""TMJDLC admin bot with FileNext-only video delivery."""
 from __future__ import annotations
 
 import asyncio
@@ -14,12 +14,11 @@ import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
-from inspect import signature
 
 from dotenv import load_dotenv
 from pyrogram import Client, filters, idle
 from pyrogram.errors import FloodWait
-from pyrogram.enums import ParseMode, ChatMemberStatus, ChatType
+from pyrogram.enums import ParseMode
 from pyrogram.handlers import CallbackQueryHandler, MessageHandler
 from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -41,19 +40,12 @@ ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 # Four download worker tasks are pre-created; the runtime setting activates 1–4.
 MAX_WORKERS = 4
-UPLOAD_TRANSMISSION_SLOTS = max(1, min(32, int(os.getenv("TMJDLC_UPLOAD_TRANSMISSION_SLOTS", os.getenv("TMJDLC_UPLOAD_WORKERS", "8")))))
-HELPER_BOT_TOKENS = [token.strip() for token in re.split(r"[\s,]+", os.getenv("TG_HELPER_BOT_TOKENS", "")) if token.strip()]
-SECONDARY_BOT_TOKEN = os.getenv("TG_SECONDARY_BOT_TOKEN", "").strip()
-SECONDARY_API_ID = int(os.getenv("TG_SECONDARY_API_ID", "0") or 0)
-SECONDARY_API_HASH = os.getenv("TG_SECONDARY_API_HASH", "").strip()
-SECONDARY_CONFIGURED = bool(SECONDARY_BOT_TOKEN or SECONDARY_API_ID or SECONDARY_API_HASH)
 MAX_UPLOAD_WORKERS = 4
 if SECONDARY_CONFIGURED and not (SECONDARY_BOT_TOKEN and SECONDARY_API_ID and SECONDARY_API_HASH):
     raise RuntimeError(
         "Secondary uploader requires TG_SECONDARY_BOT_TOKEN, "
         "TG_SECONDARY_API_ID and TG_SECONDARY_API_HASH in config/secrets.json."
     )
-UPLOAD_FLOOD_RETRY_LIMIT = max(1, min(10, int(os.getenv("TMJDLC_UPLOAD_FLOOD_RETRIES", "5"))))
 DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
 POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))
 MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", "1"))))
@@ -113,9 +105,6 @@ parallel = MAX_WORKERS
 active = 0
 condition = asyncio.Condition()
 # Four upload workers share one queue and one global in-process transfer cap.
-video_upload_semaphore = asyncio.Semaphore(MAX_UPLOAD_WORKERS)
-setup_state: dict[int, str] = {}
-secondary_setup_state: dict[int, dict] = {}
 channel_state: dict[int, dict] = {}
 download_state: set[int] = set()
 upload_ready_event = asyncio.Event()
@@ -129,17 +118,6 @@ _chat_status_edit_last_sent: dict[int, float] = {}
 _universal_status_message_ids: dict[int, int] = {}
 _live_transfer_metrics: dict[int, dict] = {}
 _dashboard_refresh_locks: dict[int, asyncio.Lock] = {}
-_synced_upload_peers: set[tuple[int, int]] = set()
-_upload_client_cursor = 0
-_helper_upload_clients: list[Client] = []
-_secondary_upload_client: Client | None = None
-_upload_clients_reconfiguring = False
-_upload_client_loads: dict[int, int] = {}
-_helper_permission_cache: dict[tuple[int, int], tuple[float, bool]] = {}
-_destination_cache: dict[tuple[int, str], tuple[float, object]] = {}
-_destination_warm_tasks: dict[int, asyncio.Task] = {}
-_gofile_setup_lock = asyncio.Lock()
-DESTINATION_CACHE_SECONDS = 600
 
 app = Client(
     "tmjdlc_bot",
@@ -711,7 +689,6 @@ def save_menu_items(items: list[dict]) -> None:
     for index, item in enumerate(sorted(items, key=lambda value: int(value.get("order", 0)))):
         ordered.append({**item, "order": index})
     queue.set_setting("menu_items", json.dumps(ordered, ensure_ascii=False))
-    github_store.write_json("config/commands.json", {"items": ordered}, "Update TMJDLC Telegram menu layout")
 
 
 def build_panel_keyboard() -> InlineKeyboardMarkup:
@@ -926,7 +903,6 @@ async def batch_cmd(client, message):
     status = await message.reply_text("🔎 Inspecting channel…")
     try:
         info = await asyncio.to_thread(JavtifulChannelScraper().inspect, url)
-        await persist_channel_info(info)
         channel_state[message.from_user.id] = {
             "info": info, "selection": "all", "quality": 720,
             "skip_existing": True,
