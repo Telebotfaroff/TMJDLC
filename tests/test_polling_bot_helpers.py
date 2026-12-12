@@ -22,6 +22,8 @@ def test_progress_helpers_render_with_speed():
     assert "50%" in message
     assert "976.6 KiB/s" in message
     assert "Attempt" in message
+    assert "\\n" not in message
+    assert message.count("\n") >= 5
 
 
 def test_completed_job_cleanup_removes_only_media_and_sidecars(tmp_path):
