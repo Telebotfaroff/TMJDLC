@@ -1,6 +1,7 @@
 """"FileNext uploader with resumable chunked uploads."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -371,7 +372,7 @@ async def upload_file_async(queue, path: str | Path, *,
         try:
             connector = aiohttp.TCPConnector(
                 limit=workers + 4, limit_per_host=workers + 4,
-                ttl_dns_cache=300, enable_cleanup_closed=True,
+                ttl_dns_cache=300,
             )
             async with aiohttp.ClientSession(
                 timeout=timeout, connector=connector
