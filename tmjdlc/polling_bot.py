@@ -322,8 +322,19 @@ def _fmt_bytes(value) -> str:
     return f"{amount:.1f} TiB"
 
 
+def _fmt_speed(value) -> str:
+    """Format a transfer rate using the same binary units as file sizes."""
+    try:
+        speed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return "—"
+    if speed <= 0:
+        return "—"
+    return f"{_fmt_bytes(speed)}/s"
+
+
 def _fmt_eta(value) -> str:
-    """Format an ETA in seconds without exposing transfer speed."""
+    """Format an ETA in seconds."""
     if value is None:
         return "calculating…"
     try:
@@ -336,7 +347,6 @@ def _fmt_eta(value) -> str:
         return f"{seconds // 60}m {seconds % 60}s"
     return f"{seconds}s"
 
-
 def _progress_bar(percent: int, width: int = 14) -> str:
     """Build a bounded Unicode progress bar."""
     width = max(1, min(40, int(width)))
@@ -347,19 +357,22 @@ def _progress_bar(percent: int, width: int = 14) -> str:
 
 def _progress_text(stage: str, video_id: str, title: str, percent: int,
                    done: int, total: int, speed=None, eta=None, attempt=None) -> str:
-    """Render a compact progress update; transfer speed is intentionally omitted."""
+    """Render a polished transfer card with size, live speed, ETA and attempt."""
     value = max(0, min(100, int(percent)))
+    is_download = stage.lower() == "download"
+    heading = "DOWNLOADING" if is_download else "UPLOADING"
+    emoji = "⬇️" if is_download else "☁️"
     body = (
-        f"{'⬇️' if stage.lower() == 'download' else '☁️'} "
-        f"<b>{html.escape(str(stage))}</b> · <code>{html.escape(str(video_id))}</code>\n"
-        f"<b>{html.escape(str(title))}</b>\n"
-        f"<code>{_progress_bar(value)}</code> <b>{value}%</b>\n"
-        f"📦 {_fmt_bytes(done)} / {_fmt_bytes(total)} · ⏳ {_fmt_eta(eta)}"
+        f"{emoji} <b>{heading}</b> · <code>#{html.escape(str(video_id))}</code>\\n"
+        f"🎬 <b>{html.escape(str(title))}</b>\\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━</code>\\n"
+        f"<code>{_progress_bar(value, 12)}</code> <b>{value}%</b>\\n"
+        f"📦 <b>{_fmt_bytes(done)}</b> / {_fmt_bytes(total)}\\n"
+        f"⚡ <b>{_fmt_speed(speed)}</b>   ⏳ {_fmt_eta(eta)}"
     )
     if attempt is not None:
-        body += f" · 🔁 {int(attempt)}"
+        body += f"\\n🔁 Attempt <b>{int(attempt)}</b>"
     return body
-
 
 def _cleanup_completed_job_sync(path: Path) -> bool:
     """Remove only the completed media file and its downloader-owned sidecars."""
