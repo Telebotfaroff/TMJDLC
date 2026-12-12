@@ -66,7 +66,7 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
             status=413, retryable=False,
         )
     name = file_path.name
-    if not name or "/" in name or "\\\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+    if not name or "/" in name or "\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise FileNextError("Invalid upload filename.", retryable=False)
 
     with _upload_lock:
@@ -80,49 +80,49 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
         ordered = keys[cursor:] + keys[:cursor]
         queue.set_setting("filenext_key_cursor", str((cursor + 1) % len(keys)))
     last_error = None
-    for offset, key in enumerate(ordered):
-            file_handle = file_path.open("rb")
+    for key in ordered:
+        file_handle = file_path.open("rb")
+        try:
+            encoder = MultipartEncoder(fields={
+                "file": (name, file_handle, "application/octet-stream"),
+                "name": name,
+            })
+            def update(monitor):
+                if on_progress:
+                    on_progress(min(monitor.bytes_read, monitor.len), monitor.len)
+            monitor = MultipartEncoderMonitor(encoder, update)
+            response = requests.post(
+                f"{API_BASE}/upload",
+                data=monitor,
+                headers={
+                    **monitor.headers,
+                    "Authorization": f"Bearer {key}",
+                },
+                timeout=(30, 600),
+            )
             try:
-                encoder = MultipartEncoder(fields={
-                    "file": (name, file_handle, "application/octet-stream"),
-                    "name": name,
-                })
-                def update(monitor):
-                    if on_progress:
-                        on_progress(min(monitor.bytes_read, monitor.len), monitor.len)
-                monitor = MultipartEncoderMonitor(encoder, update)
-                response = requests.post(
-                    f"{API_BASE}/upload",
-                    data=monitor,
-                    headers={
-                        **monitor.headers,
-                        "Authorization": f"Bearer {key}",
-                    },
-                    timeout=(30, 600),
-                )
-                try:
-                    payload = response.json()
-                except ValueError:
-                    payload = {}
-                if response.status_code < 200 or response.status_code >= 300:
-                    message = str(payload.get("error") or payload.get("code") or f"FileNext returned HTTP {response.status_code}")
-                    last_error = FileNextError(message, status=response.status_code)
-                    if response.status_code in (401, 403):
-                        continue
-                    raise last_error
-                file_id = str(payload.get("file_id") or "")
-                share_url = str(payload.get("share_url") or "")
-                if not file_id or not share_url:
-                    raise FileNextError("FileNext returned an incomplete upload response.", status=response.status_code)
-                return {
-                    "file_id": file_id,
-                    "file_name": str(payload.get("name") or name),
-                    "file_size": int(payload.get("size") or size),
-                    "share_url": share_url,
-                }
-            except requests.RequestException as exc:
-                last_error = FileNextError(f"FileNext connection failed: {exc}", status=0)
-                raise last_error from exc
-            finally:
-                file_handle.close()
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            if response.status_code < 200 or response.status_code >= 300:
+                message = str(payload.get("error") or payload.get("code") or f"FileNext returned HTTP {response.status_code}")
+                last_error = FileNextError(message, status=response.status_code)
+                if response.status_code in (401, 403):
+                    continue
+                raise last_error
+            file_id = str(payload.get("file_id") or "")
+            share_url = str(payload.get("share_url") or "")
+            if not file_id or not share_url:
+                raise FileNextError("FileNext returned an incomplete upload response.", status=response.status_code)
+            return {
+                "file_id": file_id,
+                "file_name": str(payload.get("name") or name),
+                "file_size": int(payload.get("size") or size),
+                "share_url": share_url,
+            }
+        except requests.RequestException as exc:
+            last_error = FileNextError(f"FileNext connection failed: {exc}", status=0)
+            raise last_error from exc
+        finally:
+            file_handle.close()
         raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
