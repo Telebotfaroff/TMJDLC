@@ -584,8 +584,45 @@ def _create_video_thumbnail(path: Path, job_id: int) -> Path | None:
         target.unlink(missing_ok=True)
         return None
 
+def _lookup_catalogue_cover(post_url: str) -> str | None:
+    """Look up the original catalogue cover using the public Jav-Metadata API."""
+    import urllib.parse
+    import urllib.request
+
+    try:
+        path = urlparse(str(post_url or "")).path
+        match = VIDEO_CODE.search(path)
+        if not match:
+            log.info("No catalogue code found for metadata cover lookup | url=%s", post_url)
+            return None
+        code = match.group(1).upper()
+        endpoint = "https://jav-metadata1.onrender.com/api/v1/search?" + urllib.parse.urlencode(
+            {"code": code}
+        )
+        request = urllib.request.Request(
+            endpoint,
+            headers={
+                "User-Agent": "TMJDLC/1.0",
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read(2 * 1024 * 1024).decode("utf-8"))
+        if not isinstance(payload, dict) or payload.get("success") is not True:
+            return None
+        data = payload.get("data")
+        cover_url = str(data.get("coverUrl") or "").strip() if isinstance(data, dict) else ""
+        parsed = urlparse(cover_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return None
+        return cover_url
+    except Exception as exc:
+        log.warning("Jav-Metadata cover lookup failed: %s", exc)
+        return None
+
+
 def _download_website_thumbnail(url: str, job_id: int, referer: str) -> Path | None:
-    """Fetch the original page poster with a site Referer and normalize it to JPEG."""
+    """Fetch the catalogue poster and normalize it to JPEG."""
     import urllib.request
 
     folder = WORK / "thumbnails"
@@ -643,18 +680,17 @@ async def publish_user_channel_post(
         f"☁️ <a href=\"{html.escape(share_url, quote=True)}\">Open FileNext link</a>"
     )
 
-    # Prefer the actual Javtiful page poster. Use a local frame only if the
-    # source page exposes no usable thumbnail metadata.
-    fallback_thumbnail = None
+    # Use the original catalogue cover from Jav-Metadata. Never substitute
+    # a frame extracted from the downloaded video or the page's player artwork.
+    cover_url = await asyncio.to_thread(
+        _lookup_catalogue_cover, str(job.get("post_url") or "")
+    )
     photo = None
-    if thumbnail_url:
+    if cover_url:
         photo = await asyncio.to_thread(
-            _download_website_thumbnail, thumbnail_url, job_id,
-            str(job.get("post_url") or "https://javtiful.com/"),
+            _download_website_thumbnail, cover_url, job_id,
+            "https://jav-metadata1.onrender.com/",
         )
-    if not photo:
-        photo = await asyncio.to_thread(_create_video_thumbnail, video_path, job_id)
-        fallback_thumbnail = photo
 
     targets = []
     if user_id:
@@ -687,8 +723,8 @@ async def publish_user_channel_post(
         await asyncio.to_thread(queue.set_setting, published_key, "1")
         return True
     finally:
-        if fallback_thumbnail:
-            fallback_thumbnail.unlink(missing_ok=True)
+        if photo:
+            photo.unlink(missing_ok=True)
 
 
 async def process_job(job: dict, identity: str):
