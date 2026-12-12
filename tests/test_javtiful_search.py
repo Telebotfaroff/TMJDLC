@@ -30,3 +30,28 @@ def test_parse_search_results_handles_empty_page():
     results, has_next = parse_search_results("<html><body>No results</body></html>")
     assert results == []
     assert has_next is False
+
+
+def test_normalize_thumbnail_bytes_converts_png_to_jpeg():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from tmjdlc.providers.javtiful.search import normalize_thumbnail_bytes
+
+    source = BytesIO()
+    Image.new("RGBA", (12, 8), (255, 0, 0, 128)).save(source, format="PNG")
+    result = normalize_thumbnail_bytes(source.getvalue())
+    converted = Image.open(BytesIO(result))
+    assert converted.format == "JPEG"
+    assert converted.mode == "RGB"
+    assert converted.size == (12, 8)
+
+
+def test_normalize_thumbnail_bytes_rejects_invalid_image():
+    import pytest
+
+    from tmjdlc.providers.javtiful.search import normalize_thumbnail_bytes
+
+    with pytest.raises(ValueError, match="could not be decoded"):
+        normalize_thumbnail_bytes(b"not-an-image")

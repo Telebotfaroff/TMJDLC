@@ -2854,12 +2854,13 @@ async def render_search_result(client, message, uid: int):
     image_bytes = None
     if item.get("thumbnail"):
         try:
-            from tmjdlc.providers.javtiful.search import fetch_thumbnail_bytes
-            image_bytes = await asyncio.to_thread(fetch_thumbnail_bytes, item["thumbnail"])
-            if not image_bytes:
-                raise ValueError("Downloaded thumbnail is empty.")
+            from tmjdlc.providers.javtiful.search import (
+                fetch_thumbnail_bytes, normalize_thumbnail_bytes,
+            )
+            downloaded = await asyncio.to_thread(fetch_thumbnail_bytes, item["thumbnail"])
+            image_bytes = await asyncio.to_thread(normalize_thumbnail_bytes, downloaded)
         except Exception as exc:
-            log.info("Could not fetch Javtiful search thumbnail; using text card: %s", exc)
+            log.info("Could not fetch/normalize Javtiful search thumbnail; using text card: %s", exc)
             image_bytes = None
 
     is_photo = bool(getattr(message, "photo", None))

@@ -137,3 +137,25 @@ def fetch_thumbnail_bytes(url: str, *, timeout: int = 20, max_bytes: int = 8 * 1
     if not chunks:
         raise ValueError("Thumbnail response was empty.")
     return bytes(chunks)
+
+
+def normalize_thumbnail_bytes(data: bytes) -> bytes:
+    """Decode any supported source image and return Telegram-safe JPEG bytes."""
+    if not data:
+        raise ValueError("Thumbnail response was empty.")
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required to normalize search thumbnails.") from exc
+    try:
+        with Image.open(BytesIO(data)) as source:
+            source.load()
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=88, optimize=True)
+            encoded = output.getvalue()
+    except Exception as exc:
+        raise ValueError(f"Thumbnail image could not be decoded: {type(exc).__name__}.") from exc
+    if not encoded:
+        raise ValueError("Thumbnail conversion produced an empty image.")
+    return encoded
