@@ -832,7 +832,7 @@ async def help_cmd(client, message):
         "• /panel — overview\n"
         "• /storage — available runtime storage\n"
         "• /start — open the main menu\n\n"
-        "Send a Javtiful video URL directly to enqueue it. Large videos are split into Telegram-safe parts automatically."
+        "Send a Javtiful video URL directly to enqueue it. Videos are delivered only to FileNext; files above 2 GiB are rejected without splitting."
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -840,14 +840,7 @@ async def help_cmd(client, message):
 async def start_cmd(client, message):
     if await deny(message):
         return
-    configured_video = await asyncio.to_thread(queue.get_setting, "upload_channel", "")
-    if not configured_video:
-        setup_state[message.from_user.id] = "upload_channel"
-    else:
-        setup_state.pop(message.from_user.id, None)
     return await render_dashboard(message)
-
-
 
 
 async def render_dashboard(target, *, edit: bool = False):
@@ -1568,32 +1561,6 @@ async def text_handler(client, message):
         except Exception as exc:
             return await message.reply_text(f"Invalid pages: {str(exc)[:250]}\nExample: 1-5,8")
         return
-    stage = setup_state.get(uid)
-    if stage:
-        if text.upper() == "CANCEL":
-            setup_state.pop(uid, None)
-            return await message.reply_text("Setup cancelled.")
-        value = text
-        if value.startswith("@"):
-            try:
-                chat = await app.get_chat(value)
-                value = str(chat.id)
-            except Exception as exc:
-                return await message.reply_text(f"Cannot resolve channel: {exc}")
-        if not re.fullmatch(r"-?\d+", value) and not re.fullmatch(r"@[A-Za-z0-9_]{5,}", value):
-            return await message.reply_text(
-                "For private channels, forward a recent channel post to this bot. "
-                "For public channels, send @username."
-            )
-        try:
-            chat = await resolve_destination(value)
-        except DestinationError as exc:
-            return await message.reply_text(f"❌ {html.escape(str(exc))}", parse_mode=ParseMode.HTML)
-        value = str(chat.id)
-        await asyncio.to_thread(queue.set_setting, "upload_channel", value)
-        await sync_upload_peer(chat.id)
-        setup_state.pop(uid, None)
-        return await message.reply_text("✅ Video upload channel saved and verified in the private GitHub data repository.")
     if CHANNEL_URL.fullmatch(text):
         status = await message.reply_text("🔎 Inspecting Javtiful channel…")
         try:
