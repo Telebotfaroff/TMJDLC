@@ -112,32 +112,6 @@ def probe_video(path: Path) -> dict:
 
 
 
-def create_video_thumbnail(path: Path, video_id: str, width: int, height: int) -> Path | None:
-    """Create a compact JPEG thumbnail suitable for Telegram video uploads."""
-    target = path.parent / f"javtiful-{video_id}-thumb.jpg"
-    # Preserve aspect ratio and cap the longest edge at 320 px.
-    if width > 0 and height > 0:
-        ratio = min(320 / width, 320 / height, 1.0)
-        thumb_width = max(2, int(width * ratio) // 2 * 2)
-        thumb_height = max(2, int(height * ratio) // 2 * 2)
-    else:
-        thumb_width = thumb_height = 320
-    try:
-        subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "1",
-             "-i", str(path), "-frames:v", "1",
-             "-vf", f"scale={thumb_width}:{thumb_height}",
-             "-q:v", "5", "-y", str(target)],
-            capture_output=True, check=True,
-        )
-        if target.is_file() and 0 < target.stat().st_size <= 200 * 1024:
-            return target
-        target.unlink(missing_ok=True)
-    except (OSError, subprocess.CalledProcessError):
-        log.exception("Could not generate Telegram thumbnail for video_id=%s", video_id)
-    return None
-
-
 if not TOKEN or not API_ID or not API_HASH or not ADMINS:
     raise RuntimeError("Add TG_BOT_TOKEN, TG_API_ID, TG_API_HASH and TG_ADMIN_IDS to config/secrets.json in the private GitHub data repository.")
 
@@ -299,8 +273,6 @@ async def download_job(job: dict, identity: str):
     lost, stop = asyncio.Event(), asyncio.Event()
     heartbeat_task = asyncio.create_task(_heartbeat(jid, identity, lost, stop))
     title = video_title_from_url(url, vid)
-    warm_task = asyncio.create_task(warm_upload_destinations(job))
-    _destination_warm_tasks[jid] = warm_task
 
     def check_stop() -> None:
         if lost.is_set():
@@ -427,11 +399,6 @@ async def download_job(job: dict, identity: str):
                 f"{'⚠️ Requeued' if state == 'queued' else '❌ Failed'} download {vid}: {html.escape(error)}",
             )
     finally:
-        current_job = await asyncio.to_thread(queue.get, jid)
-        if current_job and current_job.get("status") != "ready":
-            _destination_warm_tasks.pop(jid, None)
-            if not warm_task.done():
-                warm_task.cancel()
         stop.set()
         heartbeat_task.cancel()
         await asyncio.gather(heartbeat_task, return_exceptions=True)
@@ -761,8 +728,6 @@ def save_menu_items(items: list[dict]) -> None:
 def build_panel_keyboard() -> InlineKeyboardMarkup:
     # Keep first-run setup visible even when the user customizes their menu.
     rows = []
-    if not queue.get_setting("upload_channel", ""):
-        rows.append([InlineKeyboardButton("🎯 Configure upload channel", callback_data="home:destination")])
     visible = [item for item in get_menu_items() if item["enabled"]]
     rows.extend([
         [
@@ -824,9 +789,9 @@ async def help_cmd(client, message):
         "• /processes — live download/upload status\n\n"
         "<b>Settings</b>\n"
         "• /settings — workers, upload concurrency and backlog\n"
-        "• /setupload — set the Telegram upload channel\n"
-        "• /setup — guided destination setup\n"
-        "• /cancelsetup — cancel channel setup\n"
+        "• /addkey KEY — add a FileNext API key (admins)\n"
+        "• /keys — list FileNext key slots\n"
+        "• /delkey SLOT — remove a FileNext key (admins)\n"
         "• /commands — customize menu buttons\n\n"
         "<b>System</b>\n"
         "• /panel — overview\n"
