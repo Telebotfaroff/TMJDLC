@@ -666,24 +666,31 @@ async def process_job(job: dict, identity: str):
             await status_edit(chat_id, message_id,
                               f"☁️ Uploading <b>{html.escape(title)}</b> to FileNext…")
             loop = asyncio.get_running_loop()
-            last_notice = {"percent": -PROGRESS_STEP, "time": 0.0}
+            last_notice = {"percent": -PROGRESS_STEP, "time": 0.0,
+                           "bytes": 0, "speed": 0.0}
 
             def upload_progress(done, total):
                 if not total:
                     return
-                percent = min(100, int(done * 100 / total))
                 now = time.monotonic()
-                if now - last_notice["time"] < PROGRESS_INTERVAL_SECONDS:
+                elapsed = now - last_notice["time"]
+                if elapsed > 0:
+                    last_notice["speed"] = max(
+                        0.0, (done - last_notice["bytes"]) / elapsed
+                    )
+                percent = min(100, int(done * 100 / total))
+                if elapsed < PROGRESS_INTERVAL_SECONDS:
                     return
                 if percent < last_notice["percent"] + PROGRESS_STEP and percent < 100:
                     return
-                last_notice.update(percent=percent, time=now)
+                speed = last_notice["speed"]
+                eta = (total - done) / speed if speed > 0 else None
+                last_notice.update(percent=percent, time=now, bytes=done)
                 queue.update_progress(jid, identity, "uploading", percent)
                 if chat_id and message_id:
-                    notice_text = (
-                        f"☁️ <b>FileNext upload</b>\n"
-                        f"🎬 {html.escape(title)}\n"
-                        f"<code>{_progress_bar(percent, 14)}</code> <b>{percent}%</b>"
+                    notice_text = _progress_text(
+                        "Upload", vid, title, percent, done, total,
+                        speed=speed, eta=eta,
                     )
                     asyncio.run_coroutine_threadsafe(status_edit(chat_id, message_id, notice_text), loop)
 
