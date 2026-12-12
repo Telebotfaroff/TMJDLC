@@ -2182,10 +2182,8 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
     async with submission_lock:
         limit = detect_global_task_limit()
         parallel = max(0, min(MAX_WORKERS, limit))
-        if limit <= 0:
-            return await message.reply_text(
-                "⚠️ The server has insufficient free RAM or storage right now. Please try again later."
-            )
+        # Requests remain durable in the queue even while safety checks reduce
+        # the current worker capacity to zero; workers resume when capacity returns.
         user_active = await asyncio.to_thread(queue.active_job_count_for_user, uid)
         if user_active:
             return await message.reply_text(

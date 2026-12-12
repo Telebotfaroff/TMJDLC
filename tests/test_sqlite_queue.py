@@ -191,3 +191,39 @@ def test_manual_retry_preserves_completed_upload_stage_receipts(tmp_path):
     assert created is True
     assert retried["status"] == "queued"
     assert queue.stage_done(job["id"], "video_upload") == receipt
+
+
+def test_each_user_has_only_one_active_download_and_fifo_queue(tmp_path):
+    queue = JobQueue()
+    queue.db_path = tmp_path / "tmjdlc.sqlite3"
+    queue.initialize()
+    first, _ = queue.enqueue("u1-a", "https://javtiful.com/video/a", 720, requested_by=11)
+    second, _ = queue.enqueue("u1-b", "https://javtiful.com/video/b", 720, requested_by=11)
+    other, _ = queue.enqueue("u2-a", "https://javtiful.com/video/c", 720, requested_by=22)
+
+    claimed_first = queue.claim("worker-1", 60, max_downloading=2, background_download=True)
+    claimed_other = queue.claim("worker-2", 60, max_downloading=2, background_download=True)
+    blocked_second = queue.claim("worker-3", 60, max_downloading=3, background_download=True)
+
+    assert claimed_first["id"] == first["id"]
+    assert claimed_other["id"] == other["id"]
+    assert blocked_second is None
+
+    assert queue.set_status(first["id"], "worker-1", "ready") is True
+    next_for_user = queue.claim("worker-3", 60, max_downloading=3, background_download=True)
+    assert next_for_user is not None
+    assert next_for_user["id"] == second["id"]
+
+
+def test_global_queue_positions_are_unique_and_recalculate(tmp_path):
+    queue = JobQueue()
+    queue.db_path = tmp_path / "tmjdlc.sqlite3"
+    queue.initialize()
+    first, _ = queue.enqueue("q1", "https://javtiful.com/video/1", 720, requested_by=1)
+    second, _ = queue.enqueue("q2", "https://javtiful.com/video/2", 720, requested_by=2)
+    third, _ = queue.enqueue("q3", "https://javtiful.com/video/3", 720, requested_by=3)
+
+    assert [queue.queue_position(job["id"]) for job in (first, second, third)] == [1, 2, 3]
+    assert queue.queued_job_count_for_user(1) == 1
+    assert queue.request_cancel(first["id"]) == "cancelled"
+    assert [queue.queue_position(job["id"]) for job in (second, third)] == [1, 2]

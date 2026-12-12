@@ -244,6 +244,31 @@ class JobQueue:
             """, (int(user_id),)).fetchone()
             return int(row["total"] or 0)
 
+    def queued_job_count_for_user(self, user_id: int) -> int:
+        """Count waiting downloads owned by one Telegram user."""
+        with self.connect() as conn:
+            row = conn.execute("""
+                SELECT COUNT(*) AS total FROM tmjdlc_bot_jobs
+                WHERE requested_by=%s AND status='queued'
+            """, (int(user_id),)).fetchone()
+            return int(row["total"] or 0)
+
+    def queue_position(self, job_id: int) -> int | None:
+        """Return this queued job's unique, 1-based position in the global FIFO."""
+        with self.connect() as conn:
+            row = conn.execute("""
+                SELECT
+                  CASE WHEN target.id IS NULL THEN NULL ELSE
+                    (SELECT COUNT(*) + 1 FROM tmjdlc_bot_jobs queued
+                     WHERE queued.status='queued'
+                       AND (queued.created_at < target.created_at
+                            OR (queued.created_at = target.created_at AND queued.id < target.id)))
+                  END AS position
+                FROM (SELECT id,created_at FROM tmjdlc_bot_jobs
+                      WHERE id=%s AND status='queued') target
+            """, (int(job_id),)).fetchone()
+            return int(row["position"]) if row and row["position"] is not None else None
+
     def enqueue(self, video_id: str, post_url: str, quality: int | None = None, *,
                 requested_by: int | None = None, status_chat_id: int | None = None,
                 status_message_id: int | None = None, priority: int = 100) -> tuple[dict[str, Any], bool]:
@@ -372,10 +397,15 @@ class JobQueue:
                          OR LOWER(TRIM(COALESCE(post_url,''))) LIKE 'http://javtiful.com/%'
                          OR LOWER(TRIM(COALESCE(post_url,''))) LIKE 'http://www.javtiful.com/%')
                     AND (SELECT count(*) FROM tmjdlc_bot_jobs WHERE status='downloading') < %s
+                    AND (requested_by IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM tmjdlc_bot_jobs active_user
+                      WHERE active_user.requested_by=tmjdlc_bot_jobs.requested_by
+                        AND active_user.status='downloading'
+                    ))
                     AND (%s=TRUE OR
                          (SELECT count(*) FROM tmjdlc_bot_jobs WHERE status='uploading') < %s)
                     AND (SELECT count(*) FROM tmjdlc_bot_jobs WHERE status='ready') < %s
-                  ORDER BY priority ASC, created_at ASC, id ASC
+                  ORDER BY created_at ASC, id ASC
                   LIMIT 1
                 )
                 UPDATE tmjdlc_bot_jobs j SET status='downloading',
