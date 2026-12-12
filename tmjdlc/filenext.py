@@ -41,7 +41,7 @@ def list_api_keys(queue) -> list[str]:
 
 def add_api_key(queue, value: str) -> int:
     key = str(value or "").strip()
-    if not re.fullmatch(r"fn_live_\\S{12,512}", key):
+    if not re.fullmatch(r"fn_live_\S{12,512}", key):
         raise ValueError("Invalid FileNext key. It must begin with fn_live_.")
     keys = list_api_keys(queue)
     if key not in keys:
