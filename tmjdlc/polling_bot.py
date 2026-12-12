@@ -2017,9 +2017,9 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
     if section == "workers":
         body = (
             "⚙️ <b>WORKERS & PERFORMANCE</b>\n\n"
-            f"⬇️ Download workers <b>{parallel}/{MAX_WORKERS}</b>\\n"
-            f"☁️ FileNext upload workers <b>{parallel}/{MAX_WORKERS}</b>\\n"
-            f"🎛 One global limit controls each pool\\n"
+            f"⬇️ Download workers <b>{parallel}/{MAX_WORKERS}</b>\n"
+            f"☁️ FileNext upload workers <b>{parallel}/{MAX_WORKERS}</b>\n"
+            f"🎛 One global limit controls each pool\n"
             f"📦 Ready buffer <b>{upload_backlog} per worker</b>\n"
             f"🚀 Background pre-download <b>{'ON' if background_download else 'OFF'}</b>"
         )
