@@ -2912,7 +2912,7 @@ async def on_start(application):
     if not await asyncio.to_thread(queue.get_setting, "min_free_disk_gb", ""):
         await asyncio.to_thread(queue.set_setting, "min_free_disk_gb", str(MIN_FREE_DISK_GB))
         await asyncio.to_thread(queue.flush_snapshot)
-    if not await asyncio.to_thread(queue.get_setting, "download_concurrency", "")
+    if not await asyncio.to_thread(queue.get_setting, "download_concurrency", ""):
         await asyncio.to_thread(queue.set_setting, "download_concurrency", str(MAX_WORKERS))
     if not await asyncio.to_thread(queue.get_setting, "upload_concurrency", ""):
         configured_uploads = max(1, min(MAX_UPLOAD_WORKERS, int(os.getenv("TMJDLC_UPLOAD_CONCURRENCY", str(MAX_UPLOAD_WORKERS)))))
