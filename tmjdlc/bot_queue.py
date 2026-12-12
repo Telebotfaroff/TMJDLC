@@ -1,4 +1,4 @@
-"""Durable local SQLite queue with GitHub-backed snapshots and upload history."""
+"""Durable local SQLite queue and upload history."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from tmjdlc.github_store import GitHubDataStore
 
 log = logging.getLogger("tmjdlc.queue")
 
@@ -50,6 +49,10 @@ class _SQLiteSession:
             self.connection.row_factory = sqlite3.Row
             self.connection.execute("PRAGMA foreign_keys=ON")
             self.connection.execute("PRAGMA busy_timeout=30000")
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
             self.connection.execute("BEGIN IMMEDIATE")
             return self
         except Exception:
@@ -90,49 +93,26 @@ class JobQueue:
         self,
         dsn: str | None = None,
         *,
-        store: GitHubDataStore | None = None,
+        store=None,
         max_attempts: int = 3,
     ) -> None:
-        # dsn remains accepted for a clearer migration error for old notebooks.
+        # store is accepted temporarily for older callers, but deliberately ignored.
         if dsn:
-            raise QueueNotConfigured("DATABASE_URL is no longer used; configure GITHUB_TOKEN.")
-        self.store = store or GitHubDataStore.from_env()
+            raise QueueNotConfigured("TMJDLC now uses its local SQLite database; DATABASE_URL is not used.")
         self.db_path = Path(os.getenv("TMJDLC_DB_PATH", "/content/tmjdlc.sqlite3"))
         self.max_attempts = max(1, max_attempts)
         self._db_lock = threading.RLock()
-        self._sync_lock = threading.Lock()
-        self._last_sync = 0.0
-        if not self.db_path.exists():
-            self.store.restore_database(self.db_path)
 
     def connect(self):
         return _SQLiteSession(self.db_path, self._db_lock, self)
 
     def _maybe_sync_snapshot(self, *, force: bool = False) -> None:
-        if not force and time.monotonic() - self._last_sync < 30:
-            return
-        if not self._sync_lock.acquire(blocking=False):
-            return
-        if not force and time.monotonic() - self._last_sync < 30:
-            self._sync_lock.release()
-            return
-        self._db_lock.acquire()
-        try:
-            self.store.save_database(self.db_path)
-            self._last_sync = time.monotonic()
-        except Exception:
-            # The local transaction is already committed. Keep the queue live and retry
-            # on the next mutation/forced flush; completed records are also written separately.
-            log.exception("Could not synchronize SQLite snapshot to the GitHub data repository")
-        finally:
-            # Release the sync lock before the DB lock so the next writer can immediately
-            # schedule a follow-up snapshot after its transaction commits.
-            self._sync_lock.release()
-            self._db_lock.release()
+        """Compatibility no-op; database durability is provided by SQLite itself."""
+        return None
 
     def flush_snapshot(self) -> None:
-        """Force a durable GitHub snapshot after critical events or at shutdown."""
-        self._maybe_sync_snapshot(force=True)
+        """Compatibility no-op; Telegram backup/restore handles off-host persistence."""
+        return None
 
     def initialize(self) -> None:
         with self.connect() as conn:
@@ -613,7 +593,7 @@ class JobQueue:
             """, (video_id, job_id, file_path, file_size, duration_seconds, width, height))
 
     def save_upload_record(self, record: dict[str, Any]) -> str:
-        """Persist complete delivery metadata locally and as an individual GitHub JSON record."""
+        """Persist complete delivery metadata locally in SQLite."""
         payload = dict(record)
         telegram = payload.get("telegram") or {}
         parts = telegram.get("parts") or []
@@ -651,9 +631,7 @@ class JobQueue:
                 last_part.get("file_id"), gofile.get("id") or gofile.get("file_id"),
                 gofile.get("download_url"), metadata, payload.get("uploaded_at"),
             ))
-        path = self.store.save_upload_record(payload)
-        self.flush_snapshot()
-        return path
+        return f"sqlite:{job_id}"
 
     def clear_media_path(self, video_id: str) -> None:
         """Forget the temporary local path after its media has been uploaded and cleaned."""
