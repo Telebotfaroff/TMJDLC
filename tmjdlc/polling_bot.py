@@ -3119,6 +3119,7 @@ async def register_telegram_commands(client):
     commands = [
         BotCommand("start", "Open the bot dashboard"),
         BotCommand("help", "Show commands and setup help"),
+        BotCommand("search", "Search Javtiful videos by keyword"),
         BotCommand("setkey", "Connect your personal FileNext API key"),
         BotCommand("setchannel", "Connect or disconnect your channel"),
         BotCommand("samples", "Set sample screenshots with buttons"),
