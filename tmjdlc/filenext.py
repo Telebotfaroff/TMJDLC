@@ -125,4 +125,4 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
             raise last_error from exc
         finally:
             file_handle.close()
-        raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
+    raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
