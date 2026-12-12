@@ -1,6 +1,7 @@
 """"FileNext uploader with resumable chunked uploads."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import mimetypes
@@ -216,6 +217,9 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
     if not file_path.is_file() or file_path.stat().st_size <= 0:
         raise FileNextError(f"Upload file is missing or empty: {file_path.name}", retryable=False)
     size, name = file_path.stat().st_size, file_path.name
+    if state_key is None:
+        identity = str(file_path.resolve()).encode("utf-8")
+        state_key = "filenext_upload_state_" + hashlib.sha256(identity).hexdigest()
     if not name or "/" in name or "\\\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise FileNextError("Invalid upload filename.", retryable=False)
 
