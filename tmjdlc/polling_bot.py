@@ -2392,9 +2392,7 @@ async def register_telegram_commands(client):
         BotCommand("catalogue", "Browse the saved channel catalogue"),
         BotCommand("settings", "Configure workers and upload options"),
         BotCommand("commands", "Customize the bot's inline menu"),
-        BotCommand("setup", "Configure the upload destination"),
         BotCommand("addkey", "Add a FileNext API key"),\n        BotCommand("keys", "List FileNext API key slots"),\n        BotCommand("delkey", "Remove a FileNext API key"),
-        BotCommand("cancelsetup", "Cancel the current setup"),
         BotCommand("cancel", "Cancel a job by its ID"),
         BotCommand("retry", "Retry a failed job by its ID"),
     ]
@@ -2471,9 +2469,6 @@ app.add_handler(MessageHandler(commands_cmd, filters.command("commands") & filte
 app.add_handler(MessageHandler(batch_cmd, filters.command("batch") & filters.private))
 app.add_handler(MessageHandler(settings_cmd, filters.command("settings") & filters.private))
 app.add_handler(MessageHandler(queue_cmd, filters.command("queue") & filters.private))
-app.add_handler(MessageHandler(setup_cmd, filters.command("setup") & filters.private))
-app.add_handler(MessageHandler(setupload_cmd, filters.command("setupload") & filters.private))
-app.add_handler(MessageHandler(cancelsetup_cmd, filters.command("cancelsetup") & filters.private))
 app.add_handler(MessageHandler(addkey_cmd, filters.command("addkey") & filters.private))\napp.add_handler(MessageHandler(keys_cmd, filters.command("keys") & filters.private))\napp.add_handler(MessageHandler(delkey_cmd, filters.command("delkey") & filters.private))\napp.add_handler(MessageHandler(dl_cmd, filters.command("dl") & filters.private))
 app.add_handler(MessageHandler(cancel_cmd, filters.command("cancel") & filters.private))
 app.add_handler(MessageHandler(retry_cmd, filters.command("retry") & filters.private))
