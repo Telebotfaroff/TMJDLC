@@ -168,7 +168,7 @@ def test_async_chunked_upload_reuses_session_and_runs_parts_concurrently(monkeyp
                 "upload_id": "async-up-1",
                 "part_size": 4,
                 "part_count": 3,
-                "parts": [{"part_number": 1, "url": str(request.url).split("/api/")[0] + "/storage/1"}],
+                "parts": [{"part_number": 1, "url": f"{request.scheme}://{request.host}" + "/storage/1"}],
                 "uploaded_parts": [],
             }, status=201)
 
