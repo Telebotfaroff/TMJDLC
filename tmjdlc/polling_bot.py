@@ -1294,28 +1294,72 @@ async def save_user_key_from_message(message, key: str):
     await send_telegram_message(message.chat.id, 'Your personal FileNext API key is connected.')
 
 
+async def render_user_channel_settings(client, target, uid: int, *, edit: bool = False):
+    from tmjdlc.filenext import get_user_channel
+    channel_id = await asyncio.to_thread(get_user_channel, queue, uid)
+    channel_label = "Not connected"
+    if channel_id:
+        channel_label = f"Connected · <code>{html.escape(channel_id)}</code>"
+        try:
+            chat = await client.get_chat(int(channel_id))
+            channel_label = f"Connected · <b>{html.escape(chat.title or channel_id)}</b>"
+        except Exception:
+            pass
+    body = (
+        "📢 <b>Channel publishing</b>\n\n"
+        f"Current channel: {channel_label}\n\n"
+        "Completed FileNext posts are always sent to your private chat. "
+        "When a channel is connected, the bot also publishes them there."
+    )
+    rows = [[InlineKeyboardButton(
+        "➕ Connect / Change channel", callback_data="userchannel:connect"
+    )]]
+    if channel_id:
+        rows.append([InlineKeyboardButton(
+            "🔌 Disconnect channel", callback_data="userchannel:disconnect"
+        )])
+    rows.append([InlineKeyboardButton("🏠 Close", callback_data="userchannel:close")])
+    markup = InlineKeyboardMarkup(rows)
+    if edit:
+        try:
+            return await target.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+        except Exception as exc:
+            if "MESSAGE_NOT_MODIFIED" in str(exc):
+                return target
+            raise
+    return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
 async def setchannel_cmd(client, message):
     if not message.from_user:
         return
     uid = int(message.from_user.id)
-    parts = (message.text or '').split(maxsplit=1)
-    if len(parts) == 1:
-        channel_setup_state.add(uid)
-        return await message.reply_text(
-            "📢 To connect a channel, simply forward any post from that channel here. "
-            "I'll detect the channel and check that I'm an administrator with permission to post.\n\n"
-            "To turn channel publishing off, send /setchannel off."
-        )
-    if parts[1].strip().lower() in {"off", "none", "private"}:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].strip().lower() in {"off", "none", "private"}:
         channel_setup_state.discard(uid)
         from tmjdlc.filenext import clear_user_channel
         await asyncio.to_thread(clear_user_channel, queue, uid)
-        return await message.reply_text("Channel publishing is off. Completed links will be sent in this private chat.")
+        await asyncio.to_thread(queue.flush_snapshot)
+        await message.reply_text("✅ Channel disconnected. Completed links will be sent only in your private chat.")
+    return await render_user_channel_settings(client, message, uid)
+
+
+async def begin_user_channel_setup(target, uid: int, *, edit: bool = False):
     channel_setup_state.add(uid)
-    return await message.reply_text(
-        "Please forward a post from your channel here instead of typing its username. "
-        "I'll detect the channel and verify my posting permissions."
+    body = (
+        "📢 <b>Connect your channel</b>\n\n"
+        "1. Add this bot to your Telegram channel as an administrator.\n"
+        "2. Give it permission to post messages.\n"
+        "3. Forward any post from that channel here.\n\n"
+        "I'll verify the channel and posting permission before saving it. "
+        "Your private chat will continue receiving a copy."
     )
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✖ Cancel", callback_data="userchannel:cancel")
+    ]])
+    if edit:
+        return await target.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+    return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
 async def save_forwarded_channel(client, message, uid: int) -> bool:
@@ -1353,6 +1397,7 @@ async def save_forwarded_channel(client, message, uid: int) -> bool:
             "I'll publish completed FileNext posts there and send you a copy here.",
             parse_mode=ParseMode.HTML,
         )
+        await render_user_channel_settings(client, message, uid)
         return True
     except Exception as exc:
         log.info("Forwarded channel verification failed | user_id=%s | error=%s", uid, type(exc).__name__)
@@ -2255,6 +2300,23 @@ async def callback_handler(client, callback):
             "Sample screenshots enabled." if choice == "on" else "Sample screenshots disabled."
         )
         return await render_samples_settings(callback.message, uid, edit=True)
+    if data == "userchannel:connect":
+        await callback.answer()
+        return await begin_user_channel_setup(callback.message, uid, edit=True)
+    if data == "userchannel:cancel":
+        channel_setup_state.discard(uid)
+        await callback.answer("Channel setup cancelled.")
+        return await render_user_channel_settings(client, callback.message, uid, edit=True)
+    if data == "userchannel:disconnect":
+        channel_setup_state.discard(uid)
+        from tmjdlc.filenext import clear_user_channel
+        await asyncio.to_thread(clear_user_channel, queue, uid)
+        await asyncio.to_thread(queue.flush_snapshot)
+        await callback.answer("Channel disconnected.")
+        return await render_user_channel_settings(client, callback.message, uid, edit=True)
+    if data == "userchannel:close":
+        await callback.answer()
+        return await callback.message.edit_reply_markup(reply_markup=None)
     if uid not in ADMINS:
         return await callback.answer("Not authorized.", show_alert=True)
     if data.startswith("progress:cancel:"):
@@ -2827,7 +2889,7 @@ for command, handler in command_routes:
     ))
 application.add_handler(CallbackQueryHandler(
     _dispatch_callback,
-    pattern=r"^(samples:set:|home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
+    pattern=r"^(samples:set:|userchannel:|home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
 ))
 application.add_handler(MessageHandler(
     (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.FORWARDED)

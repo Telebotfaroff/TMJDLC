@@ -39,8 +39,8 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 | `/start` | Everyone | Open the bot welcome screen |
 | `/help` | Everyone | Show setup and command help |
 | `/setkey` | Everyone | Connect your personal FileNext API key |
-| `/setchannel` | Everyone | Connect a channel by forwarding one of its posts |
-| `/setchannel off` | Everyone | Disable channel publishing |
+| `/setchannel` | Everyone | Open channel publishing controls; connect/change using the button and forward a channel post |
+| `/setchannel off` | Everyone | Disable channel publishing (also available with the Disconnect button) |
 | `/samples` | Everyone | Choose sample screenshots with ON/OFF buttons |
 | Send Javtiful URL | Everyone | Start a single-video download |
 | `/dl URL` | Admins | Download one Javtiful video |
