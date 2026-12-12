@@ -248,4 +248,3 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
         except requests.RequestException as exc:
             raise FileNextError(f"FileNext connection failed: {exc}") from exc
     raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
-"
