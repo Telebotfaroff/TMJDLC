@@ -1036,6 +1036,9 @@ async def download_job(job: dict, identity: str):
 
 
 async def process_job(job: dict, identity: str):
+    """Upload a completed Javtiful download to FileNext only; Telegram is notifications-only."""
+    from tmjdlc.filenext import FileNextError, upload_file as filenext_upload_file
+
     jid, vid, url = int(job["id"]), str(job["video_id"]), str(job["post_url"])
     job_started_at = time.monotonic()
     chat_id, message_id = job.get("status_chat_id"), job.get("status_message_id")
@@ -1058,77 +1061,59 @@ async def process_job(job: dict, identity: str):
             if notice:
                 chat_id, message_id = notice.chat.id, notice.id
                 await asyncio.to_thread(queue.set_status_message, jid, chat_id, message_id)
-            else:
-                log.info("Initial job notification deferred by Telegram rate limit | job=%s", jid)
         except Exception:
-            log.exception("Could not create Telegram status message for job=%s", jid)
+            log.exception("Could not create initial status message for job=%s", jid)
 
     try:
-        upload_mode = str(await asyncio.to_thread(
-            queue.get_setting, "upload_destination", "telegram"
-        ) or "telegram").lower()
-        if upload_mode not in {"telegram", "gofile", "both"}:
-            upload_mode = "telegram"
-        if upload_mode == "gofile":
-            unused_warm_task = _destination_warm_tasks.pop(jid, None)
-            if unused_warm_task and not unused_warm_task.done():
-                unused_warm_task.cancel()
-        fallback_used = False
-        delivery_links = []
-        video_stage = None
-        gofile_receipt = None
-
         download_stage = await asyncio.to_thread(queue.stage_done, jid, "download")
         path = Path(download_stage["path"]) if download_stage and download_stage.get("path") else None
         if not path or not path.is_file() or path.stat().st_size == 0:
             check_stop()
             await status_edit(chat_id, message_id, f"⬇️ Downloading {vid} (attempt {job['attempts']})…")
-
             last_download_notice = {"percent": -PROGRESS_STEP, "time": 0.0}
             loop = asyncio.get_running_loop()
 
             def progress_hook(data):
                 if queue.is_cancel_requested(jid, identity):
                     raise RuntimeError("Cancellation requested.")
-                if data.get("status") == "downloading":
-                    total = data.get("total_bytes") or data.get("total_bytes_estimate")
-                    done = data.get("downloaded_bytes", 0)
-                    if total:
-                        percent = min(100, int(done * 100 / total))
-                        _live_transfer_metrics[jid] = {"speed": data.get("speed"), "done": done, "total": total,
-                                                       "eta": data.get("eta"), "updated": time.monotonic()}
-                        queue.update_progress(jid, identity, "downloading", percent)
-                        now = time.monotonic()
-                        if (now - last_download_notice["time"] >= PROGRESS_INTERVAL_SECONDS
-                                and (percent >= last_download_notice["percent"] + PROGRESS_STEP or percent >= 100)):
-                            last_download_notice.update(percent=percent, time=now)
-                            if chat_id and message_id:
-                                notice = _progress_text(
-                                    "Download", vid, title, percent, done, total,
-                                    data.get("speed"), data.get("eta"), int(job["attempts"])
-                                )
-                                asyncio.run_coroutine_threadsafe(
-                                    status_edit(chat_id, message_id, notice), loop
-                                )
+                if data.get("status") != "downloading":
+                    return
+                total = data.get("total_bytes") or data.get("total_bytes_estimate")
+                done = data.get("downloaded_bytes", 0)
+                if not total:
+                    return
+                percent = min(100, int(done * 100 / total))
+                queue.update_progress(jid, identity, "downloading", percent)
+                now = time.monotonic()
+                if (now - last_download_notice["time"] >= PROGRESS_INTERVAL_SECONDS
+                        and (percent >= last_download_notice["percent"] + PROGRESS_STEP or percent >= 100)):
+                    last_download_notice.update(percent=percent, time=now)
+                    if chat_id and message_id:
+                        notice_text = _progress_text(
+                            "Download", vid, title, percent, done, total,
+                            data.get("speed"), data.get("eta"), int(job["attempts"])
+                        )
+                        asyncio.run_coroutine_threadsafe(status_edit(chat_id, message_id, notice_text), loop)
 
             path = await asyncio.to_thread(
                 lambda: JavtifulProvider(max_attempts=2).download(
                     url, out, f"javtiful-{vid}", quality=job.get("quality"),
-                    progress_hook=progress_hook,
-                    concurrent_fragments=DOWNLOAD_FRAGMENTS,
+                    progress_hook=progress_hook, concurrent_fragments=DOWNLOAD_FRAGMENTS,
                 )[0]
             )
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError("Downloader returned an empty file.")
-            if not await asyncio.to_thread(queue.complete_stage, jid, identity, "download",
-                                           {"path": str(path), "size": path.stat().st_size}):
+            if not await asyncio.to_thread(
+                queue.complete_stage, jid, identity, "download",
+                {"path": str(path), "size": path.stat().st_size},
+            ):
                 raise RuntimeError("Could not persist download stage; worker ownership was lost.")
+
         check_stop()
         await status_edit(chat_id, message_id,
                           f"✅ Download complete · <code>{html.escape(title)}</code>\n"
-                          "⚡ Upload session ready. Preparing selected destination(s)…")
+                          "☁️ Preparing FileNext upload…")
 
-        # Probe the actual file so Telegram receives duration and frame dimensions.
         media_stage = await asyncio.to_thread(queue.stage_done, jid, "media_probe")
         if not media_stage or not all(media_stage.get(k) for k in ("duration", "width", "height")):
             media_info = await asyncio.to_thread(probe_video, path)
@@ -1140,273 +1125,66 @@ async def process_job(job: dict, identity: str):
                 "width": int(media_stage.get("width") or 0),
                 "height": int(media_stage.get("height") or 0),
             }
-        duration = float(media_info["duration"])
-        await asyncio.to_thread(queue.save_media, vid, jid, str(path),
-                                path.stat().st_size, duration,
-                                media_info["width"] or None, media_info["height"] or None)
+        await asyncio.to_thread(
+            queue.save_media, vid, jid, str(path), path.stat().st_size,
+            float(media_info.get("duration") or 0),
+            media_info.get("width") or None, media_info.get("height") or None,
+        )
         if not await asyncio.to_thread(queue.set_status, jid, identity, "uploading",
                                        output_path=str(path), lease_seconds=LEASE):
-            raise RuntimeError("Job lease was lost before upload.")
+            raise RuntimeError("Job lease was lost before FileNext upload.")
 
-        if upload_mode in {"telegram", "both"}:
-            warm_task = _destination_warm_tasks.pop(jid, None)
-            warm_settings = await warm_task if warm_task else None
-            video_chat_value = warm_settings or await asyncio.to_thread(
-                queue.get_setting, "upload_channel"
+        receipt = await asyncio.to_thread(queue.stage_done, jid, "filenext_upload")
+        if not receipt or not receipt.get("share_url"):
+            check_stop()
+            await status_edit(chat_id, message_id,
+                              f"☁️ Uploading <b>{html.escape(title)}</b> to FileNext…")
+            loop = asyncio.get_running_loop()
+            last_notice = {"percent": -PROGRESS_STEP, "time": 0.0}
+
+            def upload_progress(done, total):
+                if not total:
+                    return
+                percent = min(100, int(done * 100 / total))
+                now = time.monotonic()
+                if now - last_notice["time"] < PROGRESS_INTERVAL_SECONDS:
+                    return
+                if percent < last_notice["percent"] + PROGRESS_STEP and percent < 100:
+                    return
+                last_notice.update(percent=percent, time=now)
+                queue.update_progress(jid, identity, "uploading", percent)
+                if chat_id and message_id:
+                    notice_text = (
+                        f"☁️ <b>FileNext upload</b>\n"
+                        f"🎬 {html.escape(title)}\n"
+                        f"<code>{_progress_bar(percent, 14)}</code> <b>{percent}%</b>"
+                    )
+                    asyncio.run_coroutine_threadsafe(status_edit(chat_id, message_id, notice_text), loop)
+
+            receipt = await asyncio.to_thread(
+                filenext_upload_file, queue, path, on_progress=upload_progress
             )
-            video_destination = None
-            try:
-                video_destination = await resolve_destination_cached(video_chat_value)
-                await sync_upload_peer(video_destination.id)
-            except DestinationError as exc:
-                fallback_chat_id = int(job.get("requested_by") or 0)
-                if not fallback_chat_id:
-                    raise
-                log.warning(
-                    "Video destination unavailable for job=%s; using private-chat fallback user_id=%s: %s",
-                    jid, fallback_chat_id, exc,
-                )
-                await sync_upload_peer(fallback_chat_id)
-            video_stage = await asyncio.to_thread(queue.stage_done, jid, "video_upload")
-            fallback_used = bool(video_stage.get("fallback", False)) if video_stage else False
-            if video_stage and video_stage.get("chat_id"):
-                await sync_upload_peer(int(video_stage["chat_id"]))
-            default_upload_chat_id = (
-                video_destination.id if video_destination is not None
-                else int(job.get("requested_by") or 0)
-            )
-            if not default_upload_chat_id:
-                raise DestinationError("No usable video destination or requesting-user chat is available.")
-
-            if not video_stage:
-                check_stop()
-                parts = await asyncio.to_thread(prepare_telegram_parts, path, vid)
-                part_count = len(parts)
-                if part_count > 1:
-                    await status_edit(
-                        chat_id, message_id,
-                        f"✂️ Video exceeds Telegram's file limit. Split into {part_count} parts; "
-                        f"uploading sequentially…",
-                    )
-                upload_chat_id = default_upload_chat_id
-                fallback_used = video_destination is None
-                part_receipts = []
-                total_bytes = sum(part.stat().st_size for part in parts)
-                uploaded_bytes_before = 0
-
-                for part_index, part_path in enumerate(parts, start=1):
-                    check_stop()
-                    part_stage_name = f"video_upload_part_{part_index:03d}"
-                    part_stage = await asyncio.to_thread(queue.stage_done, jid, part_stage_name)
-                    if part_stage:
-                        part_receipts.append(part_stage)
-                        upload_chat_id = int(part_stage.get("chat_id") or upload_chat_id)
-                        fallback_used = bool(part_stage.get("fallback", fallback_used))
-                        uploaded_bytes_before += part_path.stat().st_size
-                        continue
-
-                    part_info = await asyncio.to_thread(probe_video, part_path)
-                    part_title = title if part_count == 1 else f"{title} (Part {part_index}/{part_count})"
-                    thumbnail = await asyncio.to_thread(
-                        create_video_thumbnail, part_path, f"{vid}-part-{part_index:03d}",
-                        part_info["width"], part_info["height"],
-                    )
-                    part_started_at = time.monotonic()
-                    last_upload_notice = {
-                        "percent": -PROGRESS_STEP, "time": part_started_at,
-                        "bytes": 0, "speed": 0.0,
-                    }
-                    part_size = part_path.stat().st_size
-                    if part_size > TELEGRAM_MAX_FILE_BYTES:
-                        raise RuntimeError(
-                            f"Split part {part_index}/{part_count} is still larger than the safe "
-                            f"Telegram limit ({part_size} > {TELEGRAM_MAX_FILE_BYTES} bytes)."
-                        )
-                    log.info(
-                        "Telegram upload started | job_id=%s video_id=%s part=%s/%s "
-                        "size=%s destination=%s",
-                        jid, vid, part_index, part_count, _fmt_bytes(part_size), upload_chat_id,
-                    )
-
-                    async def upload_progress(current, total, *_):
-                        if not total:
-                            return
-                        now = time.monotonic()
-                        elapsed = max(now - last_upload_notice["time"], 0.001)
-                        instant_speed = max(0, current - last_upload_notice["bytes"]) / elapsed
-                        last_upload_notice["speed"] = (
-                            instant_speed if not last_upload_notice["speed"]
-                            else last_upload_notice["speed"] * 0.65 + instant_speed * 0.35
-                        )
-                        percent = min(100, int(current * 100 / total))
-                        if (elapsed >= PROGRESS_INTERVAL_SECONDS
-                                and (percent >= last_upload_notice["percent"] + PROGRESS_STEP or percent >= 100)):
-                            speed = last_upload_notice["speed"]
-                            overall_done = uploaded_bytes_before + current
-                            eta = (total_bytes - overall_done) / speed if speed else None
-                            _live_transfer_metrics[jid] = {
-                                "speed": speed, "done": overall_done,
-                                "total": total_bytes, "eta": eta, "updated": now,
-                                "part": (part_index, part_count),
-                            }
-                            overall_percent = min(100, int(overall_done * 100 / max(total_bytes, 1)))
-                            async def publish_upload_progress():
-                                try:
-                                    await asyncio.to_thread(
-                                        queue.update_progress, jid, identity,
-                                        "uploading", overall_percent,
-                                    )
-                                    await refresh_live_dashboard(chat_id)
-                                except Exception:
-                                    log.debug(
-                                        "Could not publish upload progress | job_id=%s",
-                                        jid, exc_info=True,
-                                    )
-
-                            # Never block WZGram's MTProto transfer callback on Telegram
-                            # status edits or database writes. Progress publication runs
-                            # in the background so notification throttling cannot throttle
-                            # the actual media upload.
-                            asyncio.create_task(publish_upload_progress())
-                            log.info(
-                                "Telegram upload progress | job_id=%s video_id=%s part=%s/%s "
-                                "part_progress=%s%% overall=%s%% speed=%s/s sent=%s/%s",
-                                jid, vid, part_index, part_count, percent, overall_percent,
-                                _fmt_bytes(speed), _fmt_bytes(current), _fmt_bytes(total),
-                            )
-                            last_upload_notice.update(percent=percent, time=now, bytes=current)
-
-                    try:
-                        await sync_upload_peer(upload_chat_id)
-                        sent = await send_video_with_slot(
-                            chat_id, message_id,
-                            chat_id=upload_chat_id, video=str(part_path), caption=part_title,
-                            duration=part_info["duration"], width=part_info["width"],
-                            height=part_info["height"], thumb=str(thumbnail) if thumbnail else None,
-                            supports_streaming=True, parse_mode=ParseMode.DISABLED,
-                            progress=upload_progress,
-                        )
-                    except Exception as channel_error:
-                        fallback_chat_id = int(job.get("requested_by") or 0)
-                        if not fallback_chat_id or fallback_chat_id == upload_chat_id:
-                            raise
-                        log.exception(
-                            "Telegram channel upload failed for part %s/%s of job=%s; "
-                            "trying private-chat fallback user_id=%s",
-                            part_index, part_count, jid, fallback_chat_id,
-                        )
-                        await sync_upload_peer(fallback_chat_id)
-                        sent = await send_video_with_slot(
-                            chat_id, message_id,
-                            chat_id=fallback_chat_id, video=str(part_path), caption=part_title,
-                            duration=part_info["duration"], width=part_info["width"],
-                            height=part_info["height"], thumb=str(thumbnail) if thumbnail else None,
-                            supports_streaming=True, parse_mode=ParseMode.DISABLED,
-                            progress=upload_progress,
-                        )
-                        upload_chat_id = fallback_chat_id
-                        fallback_used = True
-
-                    sent_media = getattr(sent, "video", None)
-                    receipt = {
-                        "chat_id": sent.chat.id, "message_id": sent.id,
-                        "part": part_index, "parts": part_count, "fallback": fallback_used,
-                        "file_id": getattr(sent_media, "file_id", None),
-                        "file_unique_id": getattr(sent_media, "file_unique_id", None),
-                        "file_size": getattr(sent_media, "file_size", part_size),
-                        "file_name": getattr(sent_media, "file_name", part_path.name),
-                    }
-                    if not await asyncio.to_thread(
-                        queue.complete_stage, jid, identity, part_stage_name, receipt
-                    ):
-                        raise RuntimeError(
-                            f"Part {part_index}/{part_count} was sent but its receipt could not be saved."
-                        )
-                    await asyncio.to_thread(queue.flush_snapshot)
-                    part_receipts.append(receipt)
-                    uploaded_bytes_before += part_size
-                    elapsed = max(time.monotonic() - part_started_at, 0.001)
-                    log.info(
-                        "Telegram upload completed | job_id=%s video_id=%s part=%s/%s "
-                        "size=%s elapsed=%ss average_speed=%s/s message_id=%s",
-                        jid, vid, part_index, part_count, _fmt_bytes(part_size), int(elapsed),
-                        _fmt_bytes(part_size / elapsed), sent.id,
-                    )
-
-                summary = {
-                    "chat_id": upload_chat_id,
-                    "message_id": part_receipts[-1]["message_id"],
-                    "parts": part_receipts,
-                    "part_count": part_count,
-                    "fallback": fallback_used,
-                }
-                if not await asyncio.to_thread(
-                    queue.complete_stage, jid, identity, "video_upload", summary
-                ):
-                    raise RuntimeError("All parts were sent, but the final upload receipt could not be saved.")
-            else:
-                log.info(
-                    "Skipping completed video upload for job=%s parts=%s",
-                    jid, video_stage.get("part_count", 1),
-                )
-
-        if upload_mode in {"gofile", "both"}:
-            gofile_stage = await asyncio.to_thread(queue.stage_done, jid, "gofile_upload")
-            if gofile_stage and gofile_stage.get("download_url"):
-                gofile_receipt = gofile_stage
-                log.info("Skipping completed GoFile upload | job_id=%s video_id=%s", jid, vid)
-            else:
-                check_stop()
-                await status_edit(
-                    chat_id, message_id,
-                    f"☁️ Uploading <b>{html.escape(title)}</b> to the shared GoFile guest folder…",
-                )
-                gofile_receipt = await asyncio.to_thread(gofile_upload_file, queue, path)
-                if not await asyncio.to_thread(
-                    queue.complete_stage, jid, identity, "gofile_upload", gofile_receipt
-                ):
-                    raise RuntimeError("GoFile upload finished but its receipt could not be saved.")
-                await asyncio.to_thread(queue.flush_snapshot)
-            completed_folder = gofile_receipt.get("folder_completed")
-            if completed_folder:
-                await notify_gofile_folder(completed_folder, "completed")
-            gofile_link = str(gofile_receipt.get("download_url") or "")
-            if gofile_link:
-                delivery_links.append(
-                    f'☁️ GoFile: <a href="{html.escape(gofile_link, quote=True)}">Open file</a>'
-                )
-            folder_link = str(gofile_receipt.get("folder_url") or "")
-            if folder_link:
-                delivery_links.append(
-                    f'📁 Shared folder: <a href="{html.escape(folder_link, quote=True)}">Open folder</a>'
-                )
+            if not await asyncio.to_thread(
+                queue.complete_stage, jid, identity, "filenext_upload", receipt
+            ):
+                raise RuntimeError("FileNext upload finished, but its receipt could not be saved.")
+            await asyncio.to_thread(queue.flush_snapshot)
 
         check_stop()
-        if video_stage is None and upload_mode in {"telegram", "both"}:
-            video_stage = await asyncio.to_thread(queue.stage_done, jid, "video_upload")
-        if gofile_receipt is None and upload_mode in {"gofile", "both"}:
-            gofile_receipt = await asyncio.to_thread(queue.stage_done, jid, "gofile_upload")
         await asyncio.to_thread(queue.save_upload_record, {
-            "job_id": jid,
-            "video_id": vid,
-            "source_url": url,
-            "filename": path.name,
-            "file_size": path.stat().st_size,
+            "job_id": jid, "video_id": vid, "source_url": url,
+            "filename": path.name, "file_size": path.stat().st_size,
             "duration_seconds": float(media_info.get("duration") or 0),
-            "width": media_info.get("width"),
-            "height": media_info.get("height"),
-            "upload_destination": upload_mode,
-            "telegram": video_stage or {},
-            "gofile": gofile_receipt or {},
+            "width": media_info.get("width"), "height": media_info.get("height"),
+            "upload_destination": "filenext", "filenext": receipt,
             "uploaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         })
         if not await asyncio.to_thread(queue.set_status, jid, identity, "completed",
                                        output_path=str(path), lease_seconds=LEASE):
             raise RuntimeError("Could not mark job completed because worker ownership was lost.")
-        links_text = "\n".join(delivery_links)
-        elapsed_total = max(time.monotonic() - job_started_at, 0.001)
+
+        elapsed = max(time.monotonic() - job_started_at, 0.001)
         file_size = path.stat().st_size
-        average_speed = file_size / elapsed_total
         cleanup_note = ""
         if AUTO_CLEAN:
             cleaned = await cleanup_completed_job(path, vid)
@@ -1415,28 +1193,28 @@ async def process_job(job: dict, identity: str):
                 cleanup_note = "\n🧹 Local video files cleaned."
             else:
                 cleanup_note = "\n⚠️ Upload finished, but some local files could not be cleaned."
-        await status_edit(chat_id, message_id,
+        link = html.escape(str(receipt["share_url"]), quote=True)
+        await status_edit(
+            chat_id, message_id,
             f"✅ <b>UPLOAD COMPLETED</b> · <code>#{jid}</code>\n"
             f"🎬 Code: <code>{html.escape(vid)}</code>\n"
             f"📦 File size: <b>{_fmt_bytes(file_size)}</b>\n"
-            f"⚡ Average pipeline speed: <b>{_fmt_bytes(average_speed)}/s</b>\n"
-            f"⏱ Total processing time: <b>{_fmt_eta(elapsed_total)}</b>\n"
-            f"🔁 Attempts: <b>{job['attempts']}</b>\n"
-            f"{'📩 Delivered to your private bot chat (fallback).' if fallback_used else ''}"
-            f"{cleanup_note}"
-            f"{chr(10) + links_text if links_text else ''}")
+            f"⏱ Total processing time: <b>{_fmt_eta(elapsed)}</b>\n"
+            f"☁️ <a href=\"{link}\">Open FileNext link</a>\n"
+            f"<code>{link}</code>{cleanup_note}",
+        )
     except asyncio.CancelledError:
         await asyncio.to_thread(queue.set_status, jid, identity, "cancelled",
                                 error="Cancelled by administrator.", lease_seconds=LEASE)
         await status_edit(chat_id, message_id, f"🛑 Cancelled {vid}.")
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:650]}"
-        log.exception("Job failed id=%s video_id=%s", jid, vid)
+        log.exception("FileNext job failed id=%s video_id=%s", jid, vid)
         current = await asyncio.to_thread(queue.get, jid)
         if current and current.get("worker_id") == identity:
-            if current.get("cancel_requested"):
+            if current.get("cancel_requested):
                 state = "cancelled"
-            elif isinstance(exc, DestinationError):
+            elif isinstance(exc, FileNextError) and not exc.retryable:
                 state = "failed"
             else:
                 state = "queued" if int(current["attempts"]) < int(current["max_attempts"]) else "failed"
@@ -1450,7 +1228,6 @@ async def process_job(job: dict, identity: str):
         stop.set()
         heartbeat_task.cancel()
         await asyncio.gather(heartbeat_task, return_exceptions=True)
-
 
 async def download_worker_loop(slot: int = 1):
     """Keep multiple downloads in flight so both upload slots stay supplied."""
