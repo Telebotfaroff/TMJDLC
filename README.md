@@ -34,21 +34,22 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 
 ## Bot commands
 
-| Command | Purpose |
-|---|---|
-| `/start` | Open the dashboard |
-| `/dl URL` | Download one Javtiful video |
-| `/batch URL` | Inspect and queue a Javtiful channel |
-| `/queue` | View and manage jobs |
-| `/cancel JOB_ID` | Cancel a job |
-| `/retry JOB_ID` | Retry a failed job |
-| `/settings` | Configure workers |
-| `/addkey KEY` | Add a FileNext API key (admins) |
-| `/keys` | List masked FileNext key slots |
-| `/delkey SLOT` | Remove a FileNext key (admins) |
-| `/processes` | View active and waiting processes |
-| `/storage` | View runtime storage |
-| `/help` | Show help |
+| Command | Access | Purpose |
+|---|---|---|
+| `/start` | Everyone | Open the bot welcome screen |
+| `/help` | Everyone | Show setup and command help |
+| `/setkey` | Everyone | Connect your personal FileNext API key |
+| `/setchannel` | Everyone | Connect a channel by forwarding one of its posts |
+| `/setchannel off` | Everyone | Disable channel publishing |
+| `/samples` | Everyone | Choose sample screenshots with ON/OFF buttons |
+| Send Javtiful URL | Everyone | Start a single-video download |
+| `/dl URL` | Admins | Download one Javtiful video |
+| `/batch URL` | Admins | Inspect and queue a Javtiful channel |
+| `/queue`, `/cancel`, `/retry` | Admins | Manage jobs |
+| `/settings`, `/panel` | Admins | Configure workers and view status |
+| `/addkey`, `/keys`, `/delkey` | Admins | Manage server FileNext key slots |
+| `/processes`, `/storage` | Admins | View runtime status and storage |
+| `/earnings` | Admins | View developer earnings |
 
 ## Telegram delivery
 

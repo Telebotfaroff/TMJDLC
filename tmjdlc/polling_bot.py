@@ -1205,51 +1205,63 @@ async def help_cmd(client, message):
         return
     body = (
         "🎬 <b>TMJDLC Help</b>\n\n"
+        "<b>Your account</b>\n"
+        "• /setkey — connect or replace your personal FileNext API key\n"
+        "• /setchannel — connect a channel by forwarding one of its posts\n"
+        "• /setchannel off — disconnect your channel\n"
+        "• /samples — choose sample screenshots with ON/OFF buttons\n\n"
         "<b>Downloads</b>\n"
-        "• /dl URL — download one Javtiful video\n"
-        "• /batch URL — queue a Javtiful channel batch\n\n"
-        "<b>Queue</b>\n"
-        "• /queue — view jobs and queue controls\n"
-        "• /cancel JOB_ID — cancel a job\n"
-        "• /retry JOB_ID — retry a failed job\n"
-        "• /processes — live download/upload status\n\n"
-        "<b>FileNext (admins)</b>\n"
-        "• /addkey KEY — add an API key\n"
-        "• /keys — list configured key slots\n"
-        "• /delkey SLOT — remove a key\n\n"
-        "<b>System</b>\n"
-        "• /settings — workers and FileNext settings\n"
-        "• /panel — overview\n"
-        "• /storage — available runtime storage\n"
-        "• /start — open the main menu\n\n"
-        "Send a Javtiful video URL directly to enqueue it. Videos are delivered only to FileNext. Files above 2 GiB fail without splitting."
+        "• Send a Javtiful video URL directly to start a download\n"
+        "• Each user can have one active task; requests are declined when server capacity is full\n\n"
+        "<b>Admin commands</b>\n"
+        "• /dl URL · /batch URL · /queue · /cancel JOB_ID · /retry JOB_ID\n"
+        "• /settings · /panel · /processes · /storage\n"
+        "• /addkey · /keys · /delkey · /earnings\n\n"
+        "Videos are delivered only to FileNext. Files above 2 GiB are rejected without splitting."
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
 
+async def render_samples_settings(target, uid: int, *, edit: bool = False):
+    current = str(await asyncio.to_thread(
+        queue.get_setting, f"user_samples:{uid}", "false"
+    )).lower() in {"1", "true", "yes", "on"}
+    enabled_label = "✅ ON" if current else "ON"
+    disabled_label = "✅ OFF" if not current else "OFF"
+    body = (
+        "🖼 <b>Sample screenshots</b>\n\n"
+        "Choose whether to receive the catalogue preview screenshots.\n\n"
+        f"Current setting: <b>{'ON' if current else 'OFF'}</b>\n"
+        "When ON, up to 10 available samples arrive together in an album after the poster."
+    )
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton(enabled_label, callback_data="samples:set:on"),
+        InlineKeyboardButton(disabled_label, callback_data="samples:set:off"),
+    ]])
+    if edit:
+        try:
+            return await target.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+        except Exception as exc:
+            if "MESSAGE_NOT_MODIFIED" in str(exc):
+                return target
+            raise
+    return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
 async def samples_cmd(client, message):
-    """Enable or disable catalogue preview screenshots for this user's posts."""
+    """Show button controls for this user's catalogue preview screenshots."""
     if not message.from_user:
         return
     uid = int(message.from_user.id)
     parts = (message.text or "").split(maxsplit=1)
-    current = str(await asyncio.to_thread(queue.get_setting, f"user_samples:{uid}", "false")).lower() in {"1", "true", "yes", "on"}
-    if len(parts) == 1:
-        return await message.reply_text(
-            f"🖼 Preview screenshots: {'ON' if current else 'OFF'}\n\n"
-            "Use /samples on to send the catalogue sample images as an album after the poster.\n"
-            "Use /samples off to send only the poster and metadata."
-        )
-    value = parts[1].strip().lower()
-    if value not in {"on", "off", "yes", "no", "true", "false"}:
-        return await message.reply_text("Usage: /samples on or /samples off")
-    enabled = value in {"on", "yes", "true"}
-    await asyncio.to_thread(queue.set_setting, f"user_samples:{uid}", "true" if enabled else "false")
-    await asyncio.to_thread(queue.flush_snapshot)
-    await message.reply_text(
-        "✅ Preview screenshots enabled. Up to 10 sample images will be sent as an album after the poster."
-        if enabled else "✅ Preview screenshots disabled. Only the poster and metadata will be sent."
-    )
+    if len(parts) == 2:
+        value = parts[1].strip().lower()
+        if value in {"on", "off"}:
+            await asyncio.to_thread(
+                queue.set_setting, f"user_samples:{uid}", "true" if value == "on" else "false"
+            )
+            await asyncio.to_thread(queue.flush_snapshot)
+    return await render_samples_settings(message, uid)
 
 
 async def setkey_cmd(client, message):
@@ -1379,9 +1391,9 @@ async def start_cmd(client, message):
         "👋 <b>Welcome to the Javtiful → FileNext bot</b>\n\n"
         "1. Connect your personal FileNext API key with /setkey.\n"
         "2. Optional: send /setchannel, then forward any post from your channel. I'll detect it and verify that I can post there. Use /setchannel off to disconnect it.\n"
-        "3. Send a Javtiful video URL here. Your FileNext link will always be sent to this private chat and also to your connected channel.\n\n"
+        "3. Send a Javtiful video URL here to start a download. Your FileNext link will be sent to this private chat and, if connected, your channel.\n\n"
         "Each user can have one active task. If global server capacity is full, new requests are declined rather than queued.\n\n"
-        "Commands: /start · /setkey · /setchannel · /samples on|off"
+        "Personal commands: /setkey · /setchannel · /samples · /help"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -2229,9 +2241,22 @@ async def text_handler(client, message):
 
 async def callback_handler(client, callback):
     uid = callback.from_user.id
+    data = callback.data or ""
+    # Per-user screenshot preferences are available to every bot user.
+    if data.startswith("samples:set:"):
+        choice = data.rsplit(":", 1)[-1].lower()
+        if choice not in {"on", "off"}:
+            return await callback.answer("Invalid screenshot setting.", show_alert=True)
+        await asyncio.to_thread(
+            queue.set_setting, f"user_samples:{uid}", "true" if choice == "on" else "false"
+        )
+        await asyncio.to_thread(queue.flush_snapshot)
+        await callback.answer(
+            "Sample screenshots enabled." if choice == "on" else "Sample screenshots disabled."
+        )
+        return await render_samples_settings(callback.message, uid, edit=True)
     if uid not in ADMINS:
         return await callback.answer("Not authorized.", show_alert=True)
-    data = callback.data or ""
     if data.startswith("progress:cancel:"):
         try:
             job_id = int(data.rsplit(":", 1)[-1])
@@ -2662,10 +2687,11 @@ async def delkey_cmd(client, message):
 async def register_telegram_commands(client):
     """Publish the supported bot commands in Telegram's Menu button."""
     commands = [
-        BotCommand("start", "Show setup instructions"),
+        BotCommand("start", "Open the bot dashboard"),
+        BotCommand("help", "Show commands and setup help"),
         BotCommand("setkey", "Connect your personal FileNext API key"),
-        BotCommand("setchannel", "Set your Telegram upload channel"),
-        BotCommand("samples", "Toggle preview screenshot album"),
+        BotCommand("setchannel", "Connect or disconnect your channel"),
+        BotCommand("samples", "Set sample screenshots with buttons"),
     ]
     await client.set_my_commands(commands)
     log.info("Telegram command menu registered | commands=%s", len(commands))
@@ -2801,7 +2827,7 @@ for command, handler in command_routes:
     ))
 application.add_handler(CallbackQueryHandler(
     _dispatch_callback,
-    pattern=r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
+    pattern=r"^(samples:set:|home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
 ))
 application.add_handler(MessageHandler(
     (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.FORWARDED)
