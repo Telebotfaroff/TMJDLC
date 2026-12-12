@@ -111,7 +111,7 @@ def test_large_upload_resumes_existing_upload(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(filenext, "ONE_REQUEST_MAX", 1)
     queue = FakeQueue({
         "filenext_api_keys": '["fn_live_' + "a" * 20 + '"]',
-        "filenext_upload_state_saved": '{"upload_id":"up-resume","size":8,"name":"resume.mp4"}',
+        "saved": '{"upload_id":"up-resume","size":8,"name":"resume.mp4"}',
     })
     monkeypatch.setattr(filenext, "_request_part_urls", lambda upload_id, numbers, headers: {
         n: f"https://storage/{n}" for n in numbers
