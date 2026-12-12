@@ -4,13 +4,7 @@ This branch uses Telegram for the control bot and **FileNext as the only video d
 
 ## Environment
 
-The current Pyrogram control-bot runtime requires:
-
-- `TG_BOT_TOKEN`
-- `TG_API_ID`
-- `TG_API_HASH`
-
-The API ID/hash are only used by the current Telegram command/control client. They are not used to upload videos. The old secondary uploader credentials, helper bot tokens, GitHub token, GoFile token, and FileNext environment key are not used.
+The control bot uses the official Telegram Bot API through `python-telegram-bot`. Only `TG_BOT_TOKEN` is required; no API ID, API hash, MTProto session, or user account is needed. The old secondary uploader credentials, helper bot tokens, GitHub token, GoFile token, and FileNext environment key are not used.
 
 Admins and the private backup-channel ID are hardcoded in `tmjdlc/polling_bot.py`. Automatic Telegram SQLite backup/restore is still a separate pending implementation; do not assume a remote backup exists yet.
 
