@@ -472,58 +472,70 @@ async def upload_file_async(queue, path: str | Path, *,
 
                 pending = [number for number in range(1, part_count + 1)
                            if number not in stored]
-                semaphore = asyncio.Semaphore(workers)
+                pending_queue: asyncio.Queue[int] = asyncio.Queue()
+                for number in pending:
+                    pending_queue.put_nowait(number)
 
                 async def upload_part(number: int) -> int:
                     nonlocal completed_bytes
-                    async with semaphore:
-                        chunk, expected = await asyncio.to_thread(read_part, number, part_size)
-                        last = None
-                        for attempt in range(MAX_PART_ATTEMPTS):
-                            retry_delay = 0.0
-                            try:
-                                target = await signed_url(number)
-                                async with session.put(
-                                    target, data=chunk,
-                                    headers={"Content-Length": str(expected)},
-                                    timeout=aiohttp.ClientTimeout(
-                                        total=600, connect=30, sock_read=600
-                                    ),
-                                ) as response:
-                                    if not 200 <= response.status < 300:
-                                        retry_after = response.headers.get("Retry-After")
-                                        try:
-                                            retry_delay = min(60.0, max(0.0, float(retry_after or 0)))
-                                        except (TypeError, ValueError):
-                                            retry_delay = 0.0
-                                        raise FileNextError(
-                                            f"FileNext part {number} failed (HTTP {response.status}).",
-                                            status=response.status,
-                                        )
-                                    await response.read()
-                                async with progress_lock:
-                                    completed_bytes += expected
-                                    current = min(completed_bytes, size)
-                                if on_progress:
-                                    on_progress(current, size)
-                                return expected
-                            except (aiohttp.ClientError, asyncio.TimeoutError, FileNextError) as exc:
-                                last = exc
-                                urls.pop(number, None)
-                                if attempt + 1 >= MAX_PART_ATTEMPTS:
-                                    break
-                                if isinstance(exc, FileNextError) and exc.status in (400, 401):
-                                    raise
-                                await asyncio.sleep(
-                                    max(retry_delay, min(30.0, 2 ** attempt))
-                                )
-                        raise FileNextError(
-                            f"FileNext part {number} failed after retries: {last}"
-                        ) from last
+                    chunk, expected = await asyncio.to_thread(read_part, number, part_size)
+                    last = None
+                    for attempt in range(MAX_PART_ATTEMPTS):
+                        retry_delay = 0.0
+                        try:
+                            target = await signed_url(number)
+                            async with session.put(
+                                target, data=chunk,
+                                headers={"Content-Length": str(expected)},
+                                timeout=aiohttp.ClientTimeout(
+                                    total=600, connect=30, sock_read=600
+                                ),
+                            ) as response:
+                                if not 200 <= response.status < 300:
+                                    retry_after = response.headers.get("Retry-After")
+                                    try:
+                                        retry_delay = min(60.0, max(0.0, float(retry_after or 0)))
+                                    except (TypeError, ValueError):
+                                        retry_delay = 0.0
+                                    raise FileNextError(
+                                        f"FileNext part {number} failed (HTTP {response.status}).",
+                                        status=response.status,
+                                    )
+                                await response.read()
+                            async with progress_lock:
+                                completed_bytes += expected
+                                current = min(completed_bytes, size)
+                            if on_progress:
+                                on_progress(current, size)
+                            return expected
+                        except (aiohttp.ClientError, asyncio.TimeoutError, FileNextError) as exc:
+                            last = exc
+                            urls.pop(number, None)
+                            if attempt + 1 >= MAX_PART_ATTEMPTS:
+                                break
+                            if isinstance(exc, FileNextError) and exc.status in (400, 401):
+                                raise
+                            await asyncio.sleep(max(retry_delay, min(30.0, 2 ** attempt)))
+                    raise FileNextError(
+                        f"FileNext part {number} failed after retries: {last}"
+                    ) from last
 
-                # Each part is independent; gather starts up to eight transfers and
-                # the shared connector reuses keep-alive connections across them.
-                await asyncio.gather(*(upload_part(number) for number in pending))
+                async def part_worker() -> None:
+                    while True:
+                        try:
+                            number = pending_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            return
+                        try:
+                            await upload_part(number)
+                        finally:
+                            pending_queue.task_done()
+
+                # Keep the task count bounded even when a provider returns thousands
+                # of parts; workers share one keep-alive session and connection pool.
+                await asyncio.gather(*(
+                    part_worker() for _ in range(min(workers, len(pending)))
+                ))
                 completed = await api_request(
                     session, "POST", f"/uploads/{upload_id}/complete", key,
                     action="chunked upload completion",
