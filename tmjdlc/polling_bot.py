@@ -1353,6 +1353,92 @@ async def persist_channel_info(info):
     })
 
 
+async def destination_cmd(client, message, *, edit=False):
+    from tmjdlc.filenext import list_api_keys
+    keys = await asyncio.to_thread(list_api_keys, queue)
+    body = (
+        "☁️ <b>FileNext delivery</b>\n\n"
+        "FileNext is the only video destination. Telegram is used only for bot commands and status notifications.\n"
+        f"🔑 Configured API keys: <b>{len(keys)}</b>\n\n"
+        "Manage keys with /addkey, /keys and /delkey.\n"
+        "Files larger than 2 GiB are rejected without splitting."
+    )
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Settings", callback_data="home:settings"),
+                                    InlineKeyboardButton("🏠 Home", callback_data="home:show")]])
+    if edit:
+        return await message.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+    return await message.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+async def settings_cmd(client, message, check_access=True, *, edit=False, section="home"):
+    if check_access and await deny(message):
+        return
+    from tmjdlc.filenext import list_api_keys
+    upload_concurrency, upload_backlog, background_download = await asyncio.gather(
+        asyncio.to_thread(queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)),
+        asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)),
+        asyncio.to_thread(queue.get_setting, "background_download", "true"),
+    )
+    upload_concurrency = max(1, min(MAX_UPLOAD_WORKERS, int(upload_concurrency or MAX_UPLOAD_WORKERS)))
+    upload_backlog = max(0, min(2, int(upload_backlog or 0)))
+    background_download = str(background_download).lower() in {"1", "true", "yes", "on"}
+    key_count = len(await asyncio.to_thread(list_api_keys, queue))
+    if section == "workers":
+        body = (
+            "⚙️ <b>WORKERS & PERFORMANCE</b>\n\n"
+            f"⬇️ Download workers <b>{parallel}/{MAX_WORKERS}</b>\n"
+            f"☁️ FileNext workers <b>{upload_concurrency}/{MAX_UPLOAD_WORKERS}</b>\n"
+            f"📦 Ready buffer <b>{upload_backlog} per worker</b>\n"
+            f"🚀 Background pre-download <b>{'ON' if background_download else 'OFF'}</b>"
+        )
+        rows = [
+            [InlineKeyboardButton("− Download", callback_data="settings:workers:down"),
+             InlineKeyboardButton(f"Downloads · {parallel}/4", callback_data="settings:workers:show"),
+             InlineKeyboardButton("+ Download", callback_data="settings:workers:up")],
+            [InlineKeyboardButton(f"{n} uploads" + (" ✓" if upload_concurrency == n else ""),
+                                  callback_data=f"settings:uploads:{n}") for n in (1, 2)],
+            [InlineKeyboardButton(f"{n} uploads" + (" ✓" if upload_concurrency == n else ""),
+                                  callback_data=f"settings:uploads:{n}") for n in (3, 4)],
+            [InlineKeyboardButton(f"Buffer {n}" + (" ✓" if upload_backlog == n else ""),
+                                  callback_data=f"settings:backlog:{n}") for n in (0, 1, 2)],
+            [InlineKeyboardButton("Background pre-download · " + ("ON" if background_download else "OFF"),
+                                  callback_data="settings:background_download:toggle")],
+        ]
+    elif section == "destination":
+        body = (
+            "☁️ <b>FILENEXT DELIVERY</b>\n\n"
+            "FileNext is the only video upload destination. No Telegram video upload, fallback, or splitting is used.\n\n"
+            f"🔑 API keys configured: <b>{key_count}</b>\n"
+            "Use /addkey, /keys and /delkey to manage keys."
+        )
+        rows = []
+    elif section == "queue":
+        body = "📋 <b>QUEUE MANAGEMENT</b>\nMonitor jobs, cancel tasks, retry failures, or clear completed history."
+        rows = [[InlineKeyboardButton("Open queue manager", callback_data="home:queue")]]
+    else:
+        body = (
+            "⚙️ <b>SETTINGS</b>\n\n"
+            f"⬇️ Downloads <b>{parallel}</b> · ☁️ FileNext uploads <b>{upload_concurrency}</b>\n"
+            f"🔑 FileNext keys <b>{key_count}</b> · 📋 Queue <b>Automatic</b>"
+        )
+        rows = [
+            [InlineKeyboardButton("⚡ Workers & performance", callback_data="settings:section:workers")],
+            [InlineKeyboardButton("☁️ FileNext delivery & keys", callback_data="settings:section:destination")],
+            [InlineKeyboardButton("📋 Queue management", callback_data="settings:section:queue")],
+        ]
+    rows.append([InlineKeyboardButton("‹ Settings", callback_data="settings:section:home"),
+                 InlineKeyboardButton("⌂ Dashboard", callback_data="home:show")])
+    markup = InlineKeyboardMarkup(rows)
+    if edit:
+        try:
+            return await message.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+        except Exception as exc:
+            if "MESSAGE_NOT_MODIFIED" in str(exc):
+                return message
+            raise
+    return await message.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
 async def queue_single_url(message, url: str):
     match = VIDEO_ID.search(url)
     if not match:
