@@ -1561,6 +1561,14 @@ async def callback_handler(client, callback):
         return await callback.answer("Not authorized.", show_alert=True)
     data = callback.data or ""
     global parallel
+    if data.startswith("settings:section:"):
+        section = data.rsplit(":", 1)[-1]
+        if section not in {"home", "workers", "destination", "queue"}:
+            return await callback.answer("Unknown settings section.", show_alert=True)
+        await callback.answer()
+        return await settings_cmd(
+            client, callback.message, check_access=False, edit=True, section=section
+        )
     if data == "settings:key:add":
         filenext_key_input_state.add(uid)
         await callback.answer("Send your FileNext API key in chat.")
