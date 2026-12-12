@@ -583,8 +583,10 @@ async def publish_user_channel_post(job: dict, video_path: Path, title: str, rec
     from tmjdlc.filenext import get_user_channel
     user_id = int(job.get("requested_by") or 0)
     channel = await asyncio.to_thread(get_user_channel, queue, user_id)
+    # A channel is optional. Without one, the FileNext link is delivered in
+    # the user's private chat through the normal completion status message.
     if not channel:
-        raise RuntimeError("No Telegram destination channel is configured.")
+        return True
     job_id = int(job["id"])
     published_key = f"filenext_channel_published:{job_id}"
     if await asyncio.to_thread(queue.get_setting, published_key, "") == "1":
@@ -1095,8 +1097,10 @@ async def setchannel_cmd(client, message):
     if not message.from_user:
         return
     parts = (message.text or '').split(maxsplit=1)
-    if len(parts) != 2:
-        return await message.reply_text('Usage: /setchannel @channelname or numeric channel ID. Add this bot as a channel administrator first.')
+    if len(parts) == 1 or parts[1].strip().lower() in {"off", "none", "private"}:
+        from tmjdlc.filenext import clear_user_channel
+        await asyncio.to_thread(clear_user_channel, queue, int(message.from_user.id))
+        return await message.reply_text("Channel publishing disabled. Completed FileNext links will be sent here in your private chat.")
     try:
         chat = await client.get_chat(parts[1].strip())
         if getattr(chat, 'type', None) != 'channel':
@@ -1143,10 +1147,10 @@ async def start_cmd(client, message):
     body = (
         "👋 <b>Welcome to the Javtiful → FileNext bot</b>\n\n"
         "1. Connect your personal FileNext API key with /setkey.\n"
-        "2. Set your Telegram destination with /setchannel @channelname. The bot must be an administrator there.\n"
-        "3. Send a Javtiful video URL here. I'll download it and upload it to your FileNext drive.\n\n"
+        "2. Optional: use /setchannel @channelname to also publish completed links in your channel. The bot must be an administrator there.\n"
+        "3. Send a Javtiful video URL here. Your FileNext link will be sent to this private chat; if a channel is configured, it will also be published there.\n\n"
         "Each user can have one active task. If global server capacity is full, new requests are declined rather than queued.\n\n"
-        "Commands: /start · /setkey · /setchannel"
+        "Commands: /start · /setkey · /setchannel (optional; use /setchannel off to disable)"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -1758,14 +1762,9 @@ async def queue_single_url(message, url: str):
         return await message.reply_text("Send a valid Javtiful video URL.")
     uid = int(message.from_user.id)
     from tmjdlc.filenext import get_user_api_key, get_user_channel
-    user_key, channel = await asyncio.gather(
-        asyncio.to_thread(get_user_api_key, queue, uid),
-        asyncio.to_thread(get_user_channel, queue, uid),
-    )
+    user_key = await asyncio.to_thread(get_user_api_key, queue, uid)
     if not user_key:
         return await message.reply_text("Connect your personal FileNext key first with /setkey.")
-    if not channel:
-        return await message.reply_text("Set your upload destination first with /setchannel @channelname.")
     async with submission_lock:
         limit = detect_global_task_limit()
         parallel = max(0, min(MAX_WORKERS, limit))
@@ -1812,7 +1811,7 @@ async def text_handler(client, message):
         if VIDEO_ID.search(text) and urlparse(text).hostname in {"javtiful.com", "www.javtiful.com"}:
             return await queue_single_url(message, text)
         return await message.reply_text(
-            "Send a Javtiful video URL to start automatically. Use /setkey and /setchannel for setup."
+            "Send a Javtiful video URL to start automatically. Set your FileNext key with /setkey. Channel publishing is optional with /setchannel."
         )
     if uid in filenext_key_input_state:
         if text.upper() in {"CANCEL", "/CANCEL"}:

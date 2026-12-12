@@ -341,3 +341,11 @@ def test_async_chunked_upload_reuses_session_and_runs_parts_concurrently(monkeyp
         ).hexdigest()) == ""
 
     asyncio.run(scenario())
+
+ 
+def test_user_can_disable_optional_channel():
+    queue = FakeQueue()
+    filenext.set_user_channel(queue, 101, -100123)
+    assert filenext.get_user_channel(queue, 101) == "-100123"
+    filenext.clear_user_channel(queue, 101)
+    assert filenext.get_user_channel(queue, 101) == ""

@@ -50,6 +50,12 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 | `/storage` | View runtime storage |
 | `/help` | Show help |
 
+## Telegram delivery
+
+- Every completed FileNext share link is sent to the requesting user's private bot chat.
+- Channel publishing is optional. Use `/setchannel @channelname` to also publish the title, thumbnail, and FileNext link in a channel where the bot is an administrator.
+- Use `/setchannel off` to disable channel publishing and return to private-chat-only delivery.
+
 ## FileNext delivery
 
 - API base: `https://videonext.in/api/v1` (older FileNext API hosts remain supported).

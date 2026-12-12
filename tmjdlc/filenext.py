@@ -65,6 +65,11 @@ def set_user_channel(queue, user_id: int, channel_id: int | str) -> None:
     queue.set_setting(user_channel_setting(user_id), value)
 
 
+def clear_user_channel(queue, user_id: int) -> None:
+    """Disable optional channel publishing for one Telegram user."""
+    queue.set_setting(user_channel_setting(user_id), "")
+
+
 def validate_api_key(key: str) -> bool:
     value = str(key or "").strip()
     if not re.fullmatch(r"fn_live_\S{12,512}", value):
