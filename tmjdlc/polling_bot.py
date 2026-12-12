@@ -41,11 +41,6 @@ BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 # Four download worker tasks are pre-created; the runtime setting activates 1–4.
 MAX_WORKERS = 4
 MAX_UPLOAD_WORKERS = 4
-if SECONDARY_CONFIGURED and not (SECONDARY_BOT_TOKEN and SECONDARY_API_ID and SECONDARY_API_HASH):
-    raise RuntimeError(
-        "Secondary uploader requires TG_SECONDARY_BOT_TOKEN, "
-        "TG_SECONDARY_API_ID and TG_SECONDARY_API_HASH in config/secrets.json."
-    )
 DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
 POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))
 MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", "1"))))
@@ -741,29 +736,28 @@ async def commands_cmd(client, message):
 
 
 async def help_cmd(client, message):
-    if await deny(message): return
+    if await deny(message):
+        return
     body = (
         "🎬 <b>TMJDLC Help</b>\n\n"
         "<b>Downloads</b>\n"
         "• /dl URL — download one Javtiful video\n"
-        "• /batch URL — start a channel batch\n"
-        "• /channels — scan and browse saved channels\n\n"
+        "• /batch URL — queue a Javtiful channel batch\n\n"
         "<b>Queue</b>\n"
         "• /queue — view jobs and queue controls\n"
         "• /cancel JOB_ID — cancel a job\n"
         "• /retry JOB_ID — retry a failed job\n"
         "• /processes — live download/upload status\n\n"
-        "<b>Settings</b>\n"
-        "• /settings — workers, upload concurrency and backlog\n"
-        "• /addkey KEY — add a FileNext API key (admins)\n"
-        "• /keys — list FileNext key slots\n"
-        "• /delkey SLOT — remove a FileNext key (admins)\n"
-        "• /commands — customize menu buttons\n\n"
+        "<b>FileNext (admins)</b>\n"
+        "• /addkey KEY — add an API key\n"
+        "• /keys — list configured key slots\n"
+        "• /delkey SLOT — remove a key\n\n"
         "<b>System</b>\n"
+        "• /settings — workers and FileNext settings\n"
         "• /panel — overview\n"
         "• /storage — available runtime storage\n"
         "• /start — open the main menu\n\n"
-        "Send a Javtiful video URL directly to enqueue it. Videos are delivered only to FileNext; files above 2 GiB are rejected without splitting."
+        "Send a Javtiful video URL directly to enqueue it. Videos are delivered only to FileNext. Files above 2 GiB fail without splitting."
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -1387,7 +1381,6 @@ async def text_handler(client, message):
         status = await message.reply_text("🔎 Inspecting channel pages…")
         try:
             info = await asyncio.to_thread(JavtifulChannelScraper().inspect, text)
-            await persist_channel_info(info)
             channel_state[uid] = {
                 "info": info, "selection": "new", "quality": 720,
                 "skip_existing": True, "status_chat_id": status.chat.id,
