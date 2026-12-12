@@ -39,6 +39,10 @@ def test_reject_invalid_key():
     with pytest.raises(ValueError):
         filenext.add_api_key(FakeQueue(), "not-a-key")
 
+def test_reject_file_next_key_with_whitespace():
+    with pytest.raises(ValueError):
+        filenext.add_api_key(FakeQueue(), "fn_live_" + "a" * 10 + " " + "b" * 10)
+
 
 def test_small_upload_uses_official_api(monkeypatch, tmp_path: Path):
     queue = FakeQueue({"filenext_api_keys": '["fn_live_' + "a" * 20 + '"]'})
