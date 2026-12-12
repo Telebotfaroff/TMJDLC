@@ -746,6 +746,19 @@ async def render_menu_settings(target, *, edit: bool = False):
     return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
+
+async def deny(message) -> bool:
+    """Reject commands and messages from users outside the configured admin allow-list."""
+    user = getattr(message, "from_user", None)
+    if user is not None and int(user.id) in ADMINS:
+        return False
+    try:
+        await message.reply_text("⛔ Not authorized.")
+    except Exception as exc:
+        log.debug("Could not send access-denied reply: %s", exc)
+    return True
+
+
 async def commands_cmd(client, message):
     if await deny(message): return
     return await render_menu_settings(message)
