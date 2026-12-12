@@ -33,11 +33,12 @@ from tmjdlc.providers.javtiful.channel import JavtifulChannelScraper
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
-TELEGRAM_LOG_LEVEL = os.getenv("TMJDLC_TELEGRAM_LOG_LEVEL", "INFO").strip().upper()
-logging.getLogger("httpx").setLevel(getattr(logging, TELEGRAM_LOG_LEVEL, logging.INFO))
+# httpx logs Telegram Bot API URLs containing the bot token; keep them out of runtime logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("tmjdlc.telegram")
 
 TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
+DEVELOPER_KEY = os.getenv("FILENEXT_DEVELOPER_KEY", "").strip()
 ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS", "300")))
@@ -108,6 +109,9 @@ condition = asyncio.Condition()
 channel_state: dict[int, dict] = {}
 download_state: set[int] = set()
 filenext_key_input_state: set[int] = set()
+user_key_input_state: set[int] = set()
+submission_lock = asyncio.Lock()
+resource_monitor_task: asyncio.Task | None = None
 upload_ready_event = asyncio.Event()
 # Per-job progress and completion messages remain enabled during normal processing.
 progress_notifications_enabled = True
@@ -558,6 +562,60 @@ async def download_job(job: dict, identity: str):
         await asyncio.gather(heartbeat_task, return_exceptions=True)
 
 
+def _create_video_thumbnail(path: Path, job_id: int) -> Path | None:
+    folder = WORK / "thumbnails"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"job-{int(job_id)}.jpg"
+    try:
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "00:00:02",
+             "-i", str(path), "-frames:v", "1", "-vf", "scale=640:-2",
+             "-q:v", "4", "-y", str(target)],
+            capture_output=True, text=True, timeout=45, check=True,
+        )
+        return target if target.is_file() and target.stat().st_size else None
+    except Exception:
+        target.unlink(missing_ok=True)
+        return None
+
+
+async def publish_user_channel_post(job: dict, video_path: Path, title: str, receipt: dict) -> bool:
+    from tmjdlc.filenext import get_user_channel
+    user_id = int(job.get("requested_by") or 0)
+    channel = await asyncio.to_thread(get_user_channel, queue, user_id)
+    if not channel:
+        raise RuntimeError("No Telegram destination channel is configured.")
+    job_id = int(job["id"])
+    published_key = f"filenext_channel_published:{job_id}"
+    if await asyncio.to_thread(queue.get_setting, published_key, "") == "1":
+        return True
+    share_url = str(receipt.get("share_url") or "")
+    if not share_url:
+        raise RuntimeError("FileNext receipt has no share URL.")
+    caption = (
+        f"🎬 <b>{html.escape(str(title)[:180])}</b>\n\n"
+        f"🔗 <a href=\"{html.escape(share_url, quote=True)}\">Download on FileNext</a>"
+    )
+    thumbnail = await asyncio.to_thread(_create_video_thumbnail, video_path, job_id)
+    try:
+        if thumbnail:
+            with thumbnail.open("rb") as photo:
+                await app.bot.send_photo(
+                    chat_id=channel, photo=photo, caption=caption,
+                    parse_mode=ParseMode.HTML,
+                )
+        else:
+            await app.bot.send_message(
+                chat_id=channel, text=caption, parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        await asyncio.to_thread(queue.set_setting, published_key, "1")
+        return True
+    finally:
+        if thumbnail:
+            thumbnail.unlink(missing_ok=True)
+
+
 async def process_job(job: dict, identity: str):
     """Upload a completed Javtiful download to FileNext only; Telegram is notifications-only."""
     from tmjdlc.filenext import FileNextError, upload_file_async as filenext_upload_file
@@ -705,8 +763,14 @@ async def process_job(job: dict, identity: str):
                             status_edit(chat_id, message_id, notice_text, cancel_job_id=jid), loop
                         )
 
+            from tmjdlc.filenext import get_user_api_key
+            user_id = int(job.get("requested_by") or 0)
+            user_key = await asyncio.to_thread(get_user_api_key, queue, user_id)
+            if not user_key:
+                raise FileNextError("Your FileNext API key is missing. Set it again with /setkey.", retryable=False)
             receipt = await filenext_upload_file(
-                queue, path, on_progress=upload_progress
+                queue, path, on_progress=upload_progress,
+                user_key=user_key, developer_key=DEVELOPER_KEY or None,
             )
             if not await asyncio.to_thread(
                 queue.complete_stage, jid, identity, "filenext_upload", receipt
@@ -729,6 +793,12 @@ async def process_job(job: dict, identity: str):
 
         elapsed = max(time.monotonic() - job_started_at, 0.001)
         file_size = path.stat().st_size
+        publish_note = ""
+        try:
+            await publish_user_channel_post(job, path, title, receipt)
+        except Exception:
+            publish_note = "\n⚠️ Upload succeeded, but channel publication failed. Check the bot's channel permissions."
+            log.exception("Could not publish FileNext result to user's channel | job_id=%s", jid)
         cleanup_note = ""
         if AUTO_CLEAN:
             cleaned = await cleanup_completed_job(path, vid)
@@ -745,7 +815,7 @@ async def process_job(job: dict, identity: str):
             f"📦 File size: <b>{_fmt_bytes(file_size)}</b>\n"
             f"⏱ Total processing time: <b>{_fmt_eta(elapsed)}</b>\n"
             f"☁️ <a href=\"{link}\">Open FileNext link</a>\n"
-            f"<code>{link}</code>{cleanup_note}",
+            f"<code>{link}</code>{publish_note}{cleanup_note}",
         )
     except asyncio.CancelledError:
         await asyncio.to_thread(queue.set_status, jid, identity, "cancelled",
@@ -787,6 +857,10 @@ async def download_worker_loop(slot: int = 1):
             if free_gb < MIN_FREE_DISK_GB:
                 log.warning("Download paused: free disk %.2f GiB is below %.2f GiB", free_gb, MIN_FREE_DISK_GB)
                 await asyncio.sleep(max(POLL_SECONDS, 15))
+                continue
+            active_global = await asyncio.to_thread(queue.active_job_count)
+            if active_global > parallel:
+                await asyncio.sleep(UPLOAD_QUEUE_POLL_SECONDS)
                 continue
             upload_concurrency = max(1, min(MAX_UPLOAD_WORKERS, int(await asyncio.to_thread(
                 queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)
@@ -987,10 +1061,91 @@ async def help_cmd(client, message):
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
 
-async def start_cmd(client, message):
-    if await deny(message):
+async def setkey_cmd(client, message):
+    if not message.from_user:
         return
-    return await render_dashboard(message)
+    uid = int(message.from_user.id)
+    parts = (message.text or '').split(maxsplit=1)
+    if len(parts) == 1:
+        user_key_input_state.add(uid)
+        return await message.reply_text('Send your FileNext API key in your next message. I will validate and save it, then delete your key message. Send CANCEL to stop.')
+    return await save_user_key_from_message(message, parts[1].strip())
+
+
+async def save_user_key_from_message(message, key: str):
+    from tmjdlc.filenext import set_user_api_key, validate_api_key
+    uid = int(message.from_user.id)
+    valid = await asyncio.to_thread(validate_api_key, key)
+    if not valid:
+        user_key_input_state.add(uid)
+        return await message.reply_text('FileNext rejected that key. Send a valid key or CANCEL.')
+    await asyncio.to_thread(set_user_api_key, queue, uid, key)
+    user_key_input_state.discard(uid)
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    await send_telegram_message(message.chat.id, 'Your personal FileNext API key is connected.')
+
+
+async def setchannel_cmd(client, message):
+    if not message.from_user:
+        return
+    parts = (message.text or '').split(maxsplit=1)
+    if len(parts) != 2:
+        return await message.reply_text('Usage: /setchannel @channelname or numeric channel ID. Add this bot as a channel administrator first.')
+    try:
+        chat = await client.get_chat(parts[1].strip())
+        if getattr(chat, 'type', None) != 'channel':
+            return await message.reply_text('Please provide a Telegram channel, not a group or private chat.')
+        me = await client.get_me()
+        member = await client.get_chat_member(chat.id, me.id)
+        if member.status not in {'administrator', 'creator'}:
+            return await message.reply_text('The bot must be an administrator in that channel.')
+        if getattr(member, 'can_post_messages', True) is False:
+            return await message.reply_text('The bot needs permission to post messages in that channel.')
+        from tmjdlc.filenext import set_user_channel
+        await asyncio.to_thread(set_user_channel, queue, int(message.from_user.id), chat.id)
+        return await message.reply_text('Destination saved: ' + html.escape(chat.title or str(chat.id)))
+    except Exception as exc:
+        log.info('Channel configuration failed | user_id=%s | error=%s', message.from_user.id, type(exc).__name__)
+        return await message.reply_text('I could not access that channel. Check its username/ID and bot administrator posting permission.')
+
+async def earnings_cmd(client, message):
+    if not message.from_user or int(message.from_user.id) not in ADMINS:
+        return await message.reply_text('Admin only.')
+    if not DEVELOPER_KEY:
+        return await message.reply_text('FILENEXT_DEVELOPER_KEY is not configured on the server.')
+    from tmjdlc.filenext import get_developer_earnings
+    try:
+        data = await asyncio.to_thread(get_developer_earnings, DEVELOPER_KEY)
+        def dollars(value):
+            return f"${int(value or 0) / 1_000_000:.2f}"
+        body = (
+            '💰 <b>FileNext developer earnings</b>\n\n'
+            f"Approved: <b>{'Yes' if data.get('approved') else 'No'}</b>\n"
+            f"Commission: <b>{float(data.get('commission_percent') or 0):.1f}%</b>\n"
+            f"Earning files: <b>{int(data.get('earning_files') or 0)}</b>\n"
+            f"Today: <b>{dollars(data.get('today_micros'))}</b>\n"
+            f"Last 7 days: <b>{dollars(data.get('last_7_days_micros'))}</b>\n"
+            f"Lifetime: <b>{dollars(data.get('total_micros'))}</b>"
+        )
+        await message.reply_text(body, parse_mode=ParseMode.HTML)
+    except Exception as exc:
+        await message.reply_text(f"Could not fetch developer earnings: {html.escape(str(exc)[:250])}", parse_mode=ParseMode.HTML)
+
+async def start_cmd(client, message):
+    if not message.from_user:
+        return
+    body = (
+        "👋 <b>Welcome to the Javtiful → FileNext bot</b>\n\n"
+        "1. Connect your personal FileNext API key with /setkey.\n"
+        "2. Set your Telegram destination with /setchannel @channelname. The bot must be an administrator there.\n"
+        "3. Send a Javtiful video URL here. I'll download it and upload it to your FileNext drive.\n\n"
+        "Each user can have one active task. If global server capacity is full, new requests are declined rather than queued.\n\n"
+        "Commands: /start · /setkey · /setchannel"
+    )
+    await message.reply_text(body, parse_mode=ParseMode.HTML)
 
 
 async def render_dashboard(target, *, edit: bool = False):
@@ -1526,27 +1681,136 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
     return await message.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
+def _available_ram_bytes() -> int:
+    host_available = 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    host_available = int(line.split()[1]) * 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    if not host_available:
+        try:
+            host_available = int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+        except (ValueError, OSError, AttributeError):
+            host_available = 0
+
+    # Respect container/cgroup RAM limits instead of trusting host memory alone.
+    for limit_path, current_path in (
+        (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")),
+        (Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+         Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")),
+    ):
+        try:
+            limit_text = limit_path.read_text(encoding="utf-8").strip()
+            current_text = current_path.read_text(encoding="utf-8").strip()
+            if limit_text != "max":
+                limit, current = int(limit_text), int(current_text)
+                if 0 < limit < (1 << 60):
+                    cgroup_available = max(0, limit - current)
+                    host_available = min(host_available, cgroup_available) if host_available else cgroup_available
+                    break
+        except (OSError, ValueError):
+            continue
+    return max(0, host_available)
+
+
+def detect_global_task_limit() -> int:
+    """Conservative live concurrency cap based on available RAM and free disk."""
+    gib = 1024 ** 3
+    available_ram = _available_ram_bytes()
+    free_disk = shutil.disk_usage(WORK).free
+    ram_slots = max(0, (available_ram - 2 * gib) // (2 * gib))
+    disk_slots = max(0, (free_disk - int(MIN_FREE_DISK_GB * gib)) // (2 * gib))
+    return int(max(0, min(MAX_WORKERS, ram_slots, disk_slots)))
+
+
+async def resource_monitor_loop():
+    """Recalculate capacity periodically without interrupting active jobs."""
+    global parallel
+    while True:
+        try:
+            detected = detect_global_task_limit()
+            if detected != parallel:
+                log.info(
+                    "Dynamic global task limit changed | old=%s | new=%s | available_ram=%s | free_disk=%s",
+                    parallel, detected, _fmt_bytes(_available_ram_bytes()),
+                    _fmt_bytes(shutil.disk_usage(WORK).free),
+                )
+                parallel = detected
+            await asyncio.sleep(15)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Could not refresh dynamic global task limit")
+            await asyncio.sleep(15)
+
+
 async def queue_single_url(message, url: str):
+    global parallel
     match = VIDEO_ID.search(url)
     if not match:
-        return await message.reply_text("Expected a Javtiful /video/ URL.")
-    status = await message.reply_text("⏳ Adding Javtiful video to the queue…")
-    job, created = await asyncio.to_thread(
-        queue.enqueue, match.group(1), url, 720,
-        requested_by=message.from_user.id, status_chat_id=status.chat.id,
-        status_message_id=status.message_id,
+        return await message.reply_text("Send a valid Javtiful video URL.")
+    uid = int(message.from_user.id)
+    from tmjdlc.filenext import get_user_api_key, get_user_channel
+    user_key, channel = await asyncio.gather(
+        asyncio.to_thread(get_user_api_key, queue, uid),
+        asyncio.to_thread(get_user_channel, queue, uid),
     )
-    await status.edit_text(
-        f"{'🕒 Added to queue' if created else '⏭ Already exists'} · <code>{match.group(1)}</code>\n"
-        f"Job #{job['id']} · {html.escape(str(job['status']))} · 720p automatic",
-        parse_mode=ParseMode.HTML,
-    )
+    if not user_key:
+        return await message.reply_text("Connect your personal FileNext key first with /setkey.")
+    if not channel:
+        return await message.reply_text("Set your upload destination first with /setchannel @channelname.")
+    async with submission_lock:
+        limit = detect_global_task_limit()
+        parallel = max(0, min(MAX_WORKERS, limit))
+        if limit <= 0:
+            return await message.reply_text(
+                "⚠️ The server has insufficient free RAM or storage right now. Please try again later."
+            )
+        user_active = await asyncio.to_thread(queue.active_job_count_for_user, uid)
+        if user_active:
+            return await message.reply_text(
+                "⏳ You already have one active task. Wait for it to finish before sending another URL."
+            )
+        global_active = await asyncio.to_thread(queue.active_job_count)
+        if global_active >= limit:
+            return await message.reply_text(
+                f"⚠️ All {limit} global task slots are busy. There is no waiting queue; please try again later."
+            )
+        status = await message.reply_text("🔎 Javtiful URL accepted. Starting your download…")
+        internal_video_id = f"{match.group(1)}-u{uid}-{uuid.uuid4().hex[:8]}"
+        job, created = await asyncio.to_thread(
+            queue.enqueue, internal_video_id, url, 720,
+            requested_by=uid, status_chat_id=status.chat.id,
+            status_message_id=status.message_id,
+        )
+        if not created:
+            await status.edit_text("This request is already being processed. Please try again later.")
+            return
+        await status.edit_text(
+            f"🚀 <b>Download started</b> · <code>{match.group(1)}</code>\n"
+            f"Global capacity: <b>{global_active + 1}/{limit}</b> · Your active tasks: <b>1/1</b>",
+            parse_mode=ParseMode.HTML,
+        )
 
 
 async def text_handler(client, message):
-    if await deny(message): return
     text = (message.text or "").strip()
     uid = message.from_user.id
+    if uid in user_key_input_state:
+        if text.upper() in {"CANCEL", "/CANCEL"}:
+            user_key_input_state.discard(uid)
+            return await message.reply_text("FileNext key setup cancelled.")
+        return await save_user_key_from_message(message, text)
+    if uid not in ADMINS:
+        if VIDEO_ID.search(text) and urlparse(text).hostname in {"javtiful.com", "www.javtiful.com"}:
+            return await queue_single_url(message, text)
+        return await message.reply_text(
+            "Send a Javtiful video URL to start automatically. Use /setkey and /setchannel for setup."
+        )
     if uid in filenext_key_input_state:
         if text.upper() in {"CANCEL", "/CANCEL"}:
             filenext_key_input_state.discard(uid)
@@ -2104,7 +2368,9 @@ async def log_update(client, message):
              message.from_user.id if message.from_user else None,
              message.chat.id if message.chat else None,
              ("[redacted]" if ((message.text or "").startswith("/addkey ")
-                               or (message.from_user and message.from_user.id in filenext_key_input_state))
+                               or (message.text or "").startswith("/setkey ")
+                               or (message.from_user and message.from_user.id in filenext_key_input_state)
+                               or (message.from_user and message.from_user.id in user_key_input_state))
               else (message.text or "")[:120]),
              bool(message.from_user and message.from_user.id in ADMINS))
 
@@ -2159,23 +2425,9 @@ async def delkey_cmd(client, message):
 async def register_telegram_commands(client):
     """Publish the supported bot commands in Telegram's Menu button."""
     commands = [
-        BotCommand("start", "Open the main dashboard"),
-        BotCommand("help", "Show help and usage"),
-        BotCommand("panel", "Open the control panel"),
-        BotCommand("dl", "Download one Javtiful video"),
-        BotCommand("batch", "Download videos from a channel"),
-        BotCommand("queue", "Manage queued and active jobs"),
-        BotCommand("processes", "View live download and upload processes"),
-        BotCommand("storage", "Check available runtime storage"),
-        BotCommand("channels", "Browse the saved channel catalogue"),
-        BotCommand("catalogue", "Browse the saved channel catalogue"),
-        BotCommand("settings", "Configure workers and upload options"),
-        BotCommand("commands", "Customize the bot's inline menu"),
-        BotCommand("addkey", "Add a FileNext API key"),
-        BotCommand("keys", "List FileNext API key slots"),
-        BotCommand("delkey", "Remove a FileNext API key"),
-        BotCommand("cancel", "Cancel a job by its ID"),
-        BotCommand("retry", "Retry a failed job by its ID"),
+        BotCommand("start", "Show setup instructions"),
+        BotCommand("setkey", "Connect your personal FileNext API key"),
+        BotCommand("setchannel", "Set your Telegram upload channel"),
     ]
     await client.set_my_commands(commands)
     log.info("Telegram command menu registered | commands=%s", len(commands))
@@ -2222,9 +2474,9 @@ async def on_start(application):
     if not await asyncio.to_thread(queue.get_setting, "background_download", ""):
         await asyncio.to_thread(queue.set_setting, "background_download", "true")
     global parallel
-    parallel = max(1, min(MAX_WORKERS, int(await asyncio.to_thread(
-        queue.get_setting, "download_concurrency", str(MAX_WORKERS)
-    ) or MAX_WORKERS)))
+    parallel = detect_global_task_limit()
+    if parallel <= 0:
+        log.warning("Dynamic global task limit is zero; downloads will pause until RAM/storage headroom returns.")
     progress_notifications_enabled = True
     orphaned = await asyncio.to_thread(queue.recover_orphaned_jobs, 90)
     recovered = await asyncio.to_thread(queue.recover_expired)
@@ -2232,7 +2484,10 @@ async def on_start(application):
         "Local SQLite queue ready; orphaned active jobs=%s | expired jobs=%s",
         orphaned, recovered,
     )
-    global workers
+    global workers, resource_monitor_task
+    resource_monitor_task = asyncio.create_task(
+        resource_monitor_loop(), name="tmjdlc-resource-monitor"
+    )
     workers = [
         *[
             asyncio.create_task(download_worker_loop(slot), name=f"tmjdlc-download-worker-{slot}")
@@ -2252,12 +2507,16 @@ async def on_start(application):
 
 
 async def on_stop(application):
-    global backup_task
+    global backup_task, resource_monitor_task
     bot = getattr(application, "bot", application)
     if backup_task:
         backup_task.cancel()
         await asyncio.gather(backup_task, return_exceptions=True)
         backup_task = None
+    if resource_monitor_task:
+        resource_monitor_task.cancel()
+        await asyncio.gather(resource_monitor_task, return_exceptions=True)
+        resource_monitor_task = None
     for task in workers:
         task.cancel()
     if workers:
@@ -2294,6 +2553,7 @@ command_routes = [
     ("batch", batch_cmd), ("settings", settings_cmd), ("queue", queue_cmd),
     ("addkey", addkey_cmd), ("keys", keys_cmd), ("delkey", delkey_cmd),
     ("dl", dl_cmd), ("cancel", cancel_cmd), ("retry", retry_cmd),
+    ("setkey", setkey_cmd), ("setchannel", setchannel_cmd), ("earnings", earnings_cmd),
 ]
 for command, handler in command_routes:
     application.add_handler(CommandHandler(

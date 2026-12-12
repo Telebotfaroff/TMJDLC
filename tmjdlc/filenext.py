@@ -35,6 +35,62 @@ class FileNextError(RuntimeError):
         self.retryable = (status == 0 or status == 429 or status >= 500) if retryable is None else retryable
 
 
+def user_key_setting(user_id: int) -> str:
+    return f"filenext_user_key:{int(user_id)}"
+
+
+def user_channel_setting(user_id: int) -> str:
+    return f"filenext_user_channel:{int(user_id)}"
+
+
+def get_user_api_key(queue, user_id: int) -> str:
+    return str(queue.get_setting(user_key_setting(user_id), "") or "").strip()
+
+
+def set_user_api_key(queue, user_id: int, value: str) -> None:
+    key = str(value or "").strip()
+    if not re.fullmatch(r"fn_live_\S{12,512}", key):
+        raise ValueError("Invalid FileNext key. It must begin with fn_live_.")
+    queue.set_setting(user_key_setting(user_id), key)
+
+
+def get_user_channel(queue, user_id: int) -> str:
+    return str(queue.get_setting(user_channel_setting(user_id), "") or "").strip()
+
+
+def set_user_channel(queue, user_id: int, channel_id: int | str) -> None:
+    value = str(channel_id or "").strip()
+    if not value:
+        raise ValueError("A Telegram channel ID is required.")
+    queue.set_setting(user_channel_setting(user_id), value)
+
+
+def validate_api_key(key: str) -> bool:
+    value = str(key or "").strip()
+    if not re.fullmatch(r"fn_live_\S{12,512}", value):
+        return False
+    try:
+        response = requests.get(
+            f"{API_BASE}/me",
+            headers={"Authorization": f"Bearer {value}"},
+            timeout=(10, 20),
+        )
+        return response.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def get_developer_earnings(developer_key: str) -> dict:
+    response = requests.get(
+        f"{API_BASE}/developer",
+        headers={"Authorization": f"Bearer {str(developer_key).strip()}"},
+        timeout=(10, 30),
+    )
+    payload = _json_response(response)
+    _raise_response(response, payload, "developer earnings lookup")
+    return payload
+
+
 def list_api_keys(queue) -> list[str]:
     raw = queue.get_setting("filenext_api_keys", "[]")
     try:
@@ -86,8 +142,13 @@ def _result(payload: dict, name: str, size: int) -> dict:
     file_id, share_url = str(payload.get("file_id") or ""), str(payload.get("share_url") or "")
     if not file_id or not share_url:
         raise FileNextError("FileNext returned an incomplete upload response.")
-    return {"file_id": file_id, "file_name": str(payload.get("name") or name),
-            "file_size": int(payload.get("size") or size), "share_url": share_url}
+    result = {"file_id": file_id, "file_name": str(payload.get("name") or name),
+              "file_size": int(payload.get("size") or size), "share_url": share_url}
+    if payload.get("developer_status") is not None:
+        result["developer_status"] = str(payload.get("developer_status"))
+    if payload.get("developer_id") is not None:
+        result["developer_id"] = str(payload.get("developer_id"))
+    return result
 
 
 def _upload_small(path: Path, key: str, name: str, size: int,
@@ -297,7 +358,9 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
 async def upload_file_async(queue, path: str | Path, *,
                             on_progress: Callable[[int, int], None] | None = None,
                             state_key: str | None = None,
-                            chunk_workers: int | None = None) -> dict:
+                            chunk_workers: int | None = None,
+                            user_key: str | None = None,
+                            developer_key: str | None = None) -> dict:
     """Upload through one reusable aiohttp session and bounded concurrent part workers.
 
     SQLite key rotation and resumable upload state remain compatible with existing
@@ -315,19 +378,26 @@ async def upload_file_async(queue, path: str | Path, *,
 
     workers = max(1, min(8, int(chunk_workers or PART_UPLOAD_WORKERS)))
     timeout = aiohttp.ClientTimeout(total=900, connect=30, sock_connect=30, sock_read=600)
-    with _upload_lock:
-        keys = list_api_keys(queue)
-        if not keys:
-            raise FileNextError(
-                "No FileNext API key is configured. Ask an admin to add one with /addkey.",
-                retryable=False,
-            )
-        try:
-            cursor = int(queue.get_setting("filenext_key_cursor", "0") or 0) % len(keys)
-        except (TypeError, ValueError):
-            cursor = 0
-        ordered = keys[cursor:] + keys[:cursor]
-        queue.set_setting("filenext_key_cursor", str((cursor + 1) % len(keys)))
+    developer_key = str(developer_key or os.getenv("FILENEXT_DEVELOPER_KEY", "")).strip()
+    if user_key:
+        selected_key = str(user_key).strip()
+        if not re.fullmatch(r"fn_live_\S{12,512}", selected_key):
+            raise FileNextError("The user's FileNext API key is invalid.", retryable=False)
+        ordered = [selected_key]
+    else:
+        with _upload_lock:
+            keys = list_api_keys(queue)
+            if not keys:
+                raise FileNextError(
+                    "No FileNext API key is configured for this upload.",
+                    retryable=False,
+                )
+            try:
+                cursor = int(queue.get_setting("filenext_key_cursor", "0") or 0) % len(keys)
+            except (TypeError, ValueError):
+                cursor = 0
+            ordered = keys[cursor:] + keys[:cursor]
+            queue.set_setting("filenext_key_cursor", str((cursor + 1) % len(keys)))
 
     async def response_json(response, action: str) -> dict:
         try:
@@ -346,10 +416,14 @@ async def upload_file_async(queue, path: str | Path, *,
         return payload
 
     async def api_request(session, method: str, endpoint: str, key: str,
-                          *, payload: dict | None = None, action: str = "request") -> dict:
+                          *, payload: dict | None = None, action: str = "request",
+                          developer_attribution: bool = False) -> dict:
+        headers = {"Authorization": f"Bearer {key}"}
+        if developer_attribution and developer_key:
+            headers["X-FileNext-Developer"] = developer_key
         async with session.request(
             method, f"{API_BASE}{endpoint}",
-            headers={"Authorization": f"Bearer {key}"},
+            headers=headers,
             json=payload, timeout=timeout,
         ) as response:
             return await response_json(response, action)
@@ -387,7 +461,10 @@ async def upload_file_async(queue, path: str | Path, *,
                             on_progress(0, size)
                         async with session.post(
                             f"{API_BASE}/upload", data=form,
-                            headers={"Authorization": f"Bearer {key}"}, timeout=timeout,
+                            headers={
+                                "Authorization": f"Bearer {key}",
+                                **({"X-FileNext-Developer": developer_key} if developer_key else {}),
+                            }, timeout=timeout,
                         ) as response:
                             payload = await response_json(response, "upload")
                     result = _result(payload, name, size)
@@ -419,6 +496,7 @@ async def upload_file_async(queue, path: str | Path, *,
                         session, "POST", "/uploads", key,
                         payload={"name": name, "size": size, "mime": mime},
                         action="chunked upload start",
+                        developer_attribution=True,
                     )
                     upload_id = str(started.get("upload_id") or "")
                     if not upload_id:

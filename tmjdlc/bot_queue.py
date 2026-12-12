@@ -225,6 +225,25 @@ class JobQueue:
                     uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+    def active_job_count(self) -> int:
+        """Count all jobs occupying a public user's single active slot."""
+        with self.connect() as conn:
+            row = conn.execute("""
+                SELECT COUNT(*) AS total FROM tmjdlc_bot_jobs
+                WHERE status IN ('queued','downloading','ready','uploading')
+            """).fetchone()
+            return int(row["total"] or 0)
+
+    def active_job_count_for_user(self, user_id: int) -> int:
+        """Count active jobs for one Telegram user."""
+        with self.connect() as conn:
+            row = conn.execute("""
+                SELECT COUNT(*) AS total FROM tmjdlc_bot_jobs
+                WHERE requested_by=%s
+                  AND status IN ('queued','downloading','ready','uploading')
+            """, (int(user_id),)).fetchone()
+            return int(row["total"] or 0)
+
     def enqueue(self, video_id: str, post_url: str, quality: int | None = None, *,
                 requested_by: int | None = None, status_chat_id: int | None = None,
                 status_message_id: int | None = None, priority: int = 100) -> tuple[dict[str, Any], bool]:

@@ -153,6 +153,115 @@ def test_large_upload_resumes_existing_upload(monkeypatch, tmp_path: Path):
     assert queue.get_setting("saved") == ""
 
 
+def test_user_keys_are_isolated_by_telegram_user():
+    queue = FakeQueue()
+    first = "fn_live_" + "a" * 20
+    second = "fn_live_" + "b" * 20
+    filenext.set_user_api_key(queue, 101, first)
+    filenext.set_user_api_key(queue, 202, second)
+    filenext.set_user_channel(queue, 101, -100123)
+    assert filenext.get_user_api_key(queue, 101) == first
+    assert filenext.get_user_api_key(queue, 202) == second
+    assert filenext.get_user_channel(queue, 101) == "-100123"
+    assert filenext.get_user_channel(queue, 202) == ""
+
+
+def test_user_key_rejects_invalid_format():
+    with pytest.raises(ValueError):
+        filenext.set_user_api_key(FakeQueue(), 101, "not-a-key")
+
+
+def test_user_key_and_developer_header_are_used_for_small_upload(monkeypatch, tmp_path: Path):
+    async def scenario():
+        queue = FakeQueue()
+        source = tmp_path / "user-small.mp4"
+        source.write_bytes(b"video")
+        captured = {}
+
+        async def upload(request):
+            captured["authorization"] = request.headers.get("Authorization")
+            captured["developer"] = request.headers.get("X-FileNext-Developer")
+            return web.json_response({
+                "file_id": "user-file", "name": source.name, "size": 5,
+                "share_url": "https://videonext.in/s/user",
+                "developer_status": "approved", "developer_id": "uid_developer",
+            }, status=201)
+
+        app = web.Application()
+        app.router.add_post("/api/v1/upload", upload)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(filenext, "API_BASE", f"http://127.0.0.1:{port}/api/v1")
+        try:
+            result = await filenext.upload_file_async(
+                queue, source, user_key="fn_live_" + "u" * 20,
+                developer_key="fn_live_" + "d" * 20,
+            )
+        finally:
+            await runner.cleanup()
+        assert captured["authorization"] == "Bearer fn_live_" + "u" * 20
+        assert captured["developer"] == "fn_live_" + "d" * 20
+        assert result["developer_status"] == "approved"
+        assert result["developer_id"] == "uid_developer"
+
+    asyncio.run(scenario())
+
+
+def test_user_key_and_developer_header_are_used_on_chunked_start(monkeypatch, tmp_path: Path):
+    async def scenario():
+        queue = FakeQueue()
+        source = tmp_path / "user-large.mp4"
+        source.write_bytes(b"abcdefghij")
+        captured = {}
+
+        async def start(request):
+            captured["authorization"] = request.headers.get("Authorization")
+            captured["developer"] = request.headers.get("X-FileNext-Developer")
+            return web.json_response({
+                "upload_id": "user-upload", "part_size": 10, "part_count": 1,
+                "parts": [{"part_number": 1, "url": f"{request.scheme}://{request.host}/part"}],
+                "uploaded_parts": [],
+            }, status=201)
+
+        async def part(request):
+            await request.read()
+            return web.Response(status=200)
+
+        async def complete(_request):
+            return web.json_response({
+                "file_id": "user-large", "name": source.name, "size": 10,
+                "share_url": "https://videonext.in/s/user-large",
+                "developer_status": "approved",
+            }, status=201)
+
+        app = web.Application()
+        app.router.add_post("/api/v1/uploads", start)
+        app.router.add_put("/part", part)
+        app.router.add_post("/api/v1/uploads/user-upload/complete", complete)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(filenext, "API_BASE", f"http://127.0.0.1:{port}/api/v1")
+        monkeypatch.setattr(filenext, "ONE_REQUEST_MAX", 1)
+        try:
+            result = await filenext.upload_file_async(
+                queue, source, user_key="fn_live_" + "u" * 20,
+                developer_key="fn_live_" + "d" * 20, chunk_workers=1,
+            )
+        finally:
+            await runner.cleanup()
+        assert captured["authorization"] == "Bearer fn_live_" + "u" * 20
+        assert captured["developer"] == "fn_live_" + "d" * 20
+        assert result["developer_status"] == "approved"
+
+    asyncio.run(scenario())
+
+
 def test_async_chunked_upload_reuses_session_and_runs_parts_concurrently(monkeypatch, tmp_path: Path):
     async def scenario():
         queue = FakeQueue({"filenext_api_keys": '["fn_live_' + "a" * 20 + '"]'})

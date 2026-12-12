@@ -27,7 +27,7 @@ python -m playwright install --with-deps chromium
 Current runtime configuration:
 
 - `TG_BOT_TOKEN`
-The command/control layer uses `python-telegram-bot` over the official Telegram Bot API. Only the bot token is required; no API ID, API hash, MTProto session, or user account is used. FileNext API keys are added through the bot and stored in SQLite; no FileNext key environment variable is required.
+The command/control layer uses `python-telegram-bot` over the official Telegram Bot API. Only the bot token is required for Telegram; no API ID, API hash, MTProto session, or user account is used. Each user connects their own FileNext API key with `/setkey`; the key is validated and stored against that Telegram user ID in SQLite. Set `FILENEXT_DEVELOPER_KEY` on the server to enable developer attribution and commission. This server key is never sent to users.
 
 The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with `TMJDLC_DB_PATH`. SQLite file permissions are restricted where the host supports it. SQLite is backed up to private Telegram channel -1005669240169 every 5 minutes and during graceful shutdown. A fresh host restores the latest pinned backup before queue initialization. Existing non-empty local databases are never overwritten. The bot must be an administrator in the backup channel with permission to post and pin messages. Compressed backups are limited to Telegram Bot API's 20 MB download limit.
 
