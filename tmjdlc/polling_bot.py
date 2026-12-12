@@ -560,7 +560,7 @@ async def download_job(job: dict, identity: str):
 
 async def process_job(job: dict, identity: str):
     """Upload a completed Javtiful download to FileNext only; Telegram is notifications-only."""
-    from tmjdlc.filenext import FileNextError, upload_file as filenext_upload_file
+    from tmjdlc.filenext import FileNextError, upload_file_async as filenext_upload_file
 
     jid, vid, url = int(job["id"]), str(job["video_id"]), str(job["post_url"])
     job_started_at = time.monotonic()
@@ -705,8 +705,8 @@ async def process_job(job: dict, identity: str):
                             status_edit(chat_id, message_id, notice_text, cancel_job_id=jid), loop
                         )
 
-            receipt = await asyncio.to_thread(
-                filenext_upload_file, queue, path, on_progress=upload_progress
+            receipt = await filenext_upload_file(
+                queue, path, on_progress=upload_progress
             )
             if not await asyncio.to_thread(
                 queue.complete_stage, jid, identity, "filenext_upload", receipt
