@@ -1,10 +1,12 @@
-"""FileNext-only video delivery client for TMJDLC."""
+""""FileNext uploader with resumable chunked uploads."""
 from __future__ import annotations
 
 import json
 import logging
+import mimetypes
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -12,8 +14,11 @@ import requests
 from requests_toolbelt.multipart.encoder import MultipartEncoder, MultipartEncoderMonitor
 
 log = logging.getLogger("tmjdlc.filenext")
-API_BASE = "https://openfile.one/api/v1"
-MAX_STANDARD_UPLOAD_BYTES = 2 * 1024**3
+API_BASE = "https://videonext.in/api/v1"
+ONE_REQUEST_MAX = 90 * 1024 * 1024
+MAX_PART_URLS = 100
+PART_URL_BATCH = 20
+MAX_PART_ATTEMPTS = 5
 _upload_lock = threading.Lock()
 
 
@@ -35,7 +40,7 @@ def list_api_keys(queue) -> list[str]:
 
 def add_api_key(queue, value: str) -> int:
     key = str(value or "").strip()
-    if not re.fullmatch(r"fn_live_[^\s]{12,512}", key):
+    if not re.fullmatch(r"fn_live_[^\\s]{12,512}", key):
         raise ValueError("Invalid FileNext key. It must begin with fn_live_.")
     keys = list_api_keys(queue)
     if key not in keys:
@@ -54,19 +59,164 @@ def remove_api_key(queue, index: int) -> bool:
     return True
 
 
-def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], None] | None = None) -> dict:
+def _json_response(response: requests.Response) -> dict:
+    try:
+        payload = response.json()
+    except (ValueError, AttributeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        return {}
+    return payload
+
+
+def _raise_response(response: requests.Response, payload: dict, action: str) -> None:
+    if not 200 <= response.status_code < 300:
+        message = str(payload.get("error") or payload.get("code") or f"HTTP {response.status_code}")
+        raise FileNextError(f"FileNext {action} failed ({response.status_code}): {message}",
+                            status=response.status_code)
+
+
+def _result(payload: dict, name: str, size: int) -> dict:
+    file_id, share_url = str(payload.get("file_id") or ""), str(payload.get("share_url") or "")
+    if not file_id or not share_url:
+        raise FileNextError("FileNext returned an incomplete upload response.")
+    return {"file_id": file_id, "file_name": str(payload.get("name") or name),
+            "file_size": int(payload.get("size") or size), "share_url": share_url}
+
+
+def _upload_small(path: Path, key: str, name: str, size: int,
+                  on_progress: Callable[[int, int], None] | None) -> dict:
+    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    with path.open("rb") as handle:
+        encoder = MultipartEncoder(fields={"file": (name, handle, mime), "name": name})
+        def update(monitor):
+            if on_progress:
+                on_progress(min(monitor.bytes_read, monitor.len), monitor.len)
+        monitor = MultipartEncoderMonitor(encoder, update)
+        response = requests.post(
+            f"{API_BASE}/upload", data=monitor,
+            headers={"Content-Type": encoder.content_type, "Authorization": f"Bearer {key}"},
+            timeout=(30, 900),
+        )
+    payload = _json_response(response)
+    _raise_response(response, payload, "upload")
+    return _result(payload, name, size)
+
+
+def _request_part_urls(upload_id: str, numbers: list[int], headers: dict) -> dict[int, str]:
+    response = requests.post(f"{API_BASE}/uploads/{upload_id}/parts", headers=headers,
+                             json={"part_numbers": numbers}, timeout=(30, 90))
+    payload = _json_response(response)
+    _raise_response(response, payload, "part URL request")
+    parts = payload.get("parts") or []
+    urls = {int(part["part_number"]): str(part["url"]) for part in parts
+            if isinstance(part, dict) and part.get("part_number") and part.get("url")}
+    missing = set(numbers) - set(urls)
+    if missing:
+        raise FileNextError(f"FileNext did not return signed URLs for parts: {sorted(missing)[:5]}")
+    return urls
+
+
+def _chunked_upload(path: Path, key: str, name: str, size: int, queue,
+                    state_key: str | None,
+                    on_progress: Callable[[int, int], None] | None) -> dict:
+    auth = {"Authorization": f"Bearer {key}"}
+    saved = {}
+    if state_key:
+        try:
+            saved = json.loads(queue.get_setting(state_key, "{}") or "{}")
+        except (TypeError, ValueError):
+            saved = {}
+    upload_id = str(saved.get("upload_id") or "") if saved.get("size") == size and saved.get("name") == name else ""
+
+    if upload_id:
+        response = requests.get(f"{API_BASE}/uploads/{upload_id}", headers=auth, timeout=(30, 90))
+        if response.status_code == 404:
+            upload_id = ""
+        else:
+            current = _json_response(response)
+            _raise_response(response, current, "resume status")
+            up = current
+    if not upload_id:
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        response = requests.post(f"{API_BASE}/uploads", headers={**auth, "Content-Type": "application/json"},
+                                 json={"name": name, "size": size, "mime": mime}, timeout=(30, 90))
+        up = _json_response(response)
+        _raise_response(response, up, "chunked upload start")
+        upload_id = str(up.get("upload_id") or "")
+        if not upload_id:
+            raise FileNextError("FileNext did not return an upload_id.")
+        if state_key:
+            queue.set_setting(state_key, json.dumps({"upload_id": upload_id, "size": size, "name": name}))
+
+    try:
+        part_size, part_count = int(up["part_size"]), int(up["part_count"])
+        if part_size <= 0 or part_count <= 0 or part_count > 500000:
+            raise FileNextError("FileNext returned invalid chunk dimensions.", retryable=False)
+        stored = {int(part["part_number"]) for part in (up.get("uploaded_parts") or [])
+                  if isinstance(part, dict) and part.get("part_number")}
+        urls = {int(part["part_number"]): str(part["url"]) for part in (up.get("parts") or [])
+                if isinstance(part, dict) and part.get("part_number") and part.get("url")}
+        done_bytes = sum(min(part_size, max(0, size - (number - 1) * part_size)) for number in stored)
+        if on_progress:
+            on_progress(min(done_bytes, size), size)
+
+        with path.open("rb") as handle:
+            for number in range(1, part_count + 1):
+                if number in stored:
+                    continue
+                offset = (number - 1) * part_size
+                handle.seek(offset)
+                chunk = handle.read(min(part_size, size - offset))
+                if len(chunk) != min(part_size, size - offset):
+                    raise FileNextError(f"Local file changed while uploading part {number}.", retryable=False)
+                for attempt in range(MAX_PART_ATTEMPTS):
+                    try:
+                        if number not in urls:
+                            batch = list(range(number, min(number + PART_URL_BATCH, part_count + 1)))
+                            urls.update(_request_part_urls(upload_id, batch, auth))
+                        part_response = requests.put(urls[number], data=chunk, timeout=(30, 600))
+                        if not 200 <= part_response.status_code < 300:
+                            raise FileNextError(f"FileNext part {number} failed (HTTP {part_response.status_code}).",
+                                                status=part_response.status_code)
+                        break
+                    except (requests.RequestException, FileNextError) as exc:
+                        urls.pop(number, None)
+                        if attempt == MAX_PART_ATTEMPTS - 1:
+                            raise
+                        retry_after = 0
+                        if isinstance(exc, FileNextError) and exc.status == 429:
+                            retry_after = 2 * (attempt + 1)
+                        time.sleep(max(retry_after, min(30, 2 ** attempt)))
+                done_bytes += len(chunk)
+                if on_progress:
+                    on_progress(min(done_bytes, size), size)
+
+        response = requests.post(f"{API_BASE}/uploads/{upload_id}/complete", headers=auth,
+                                 timeout=(30, 300))
+        payload = _json_response(response)
+        _raise_response(response, payload, "chunked upload completion")
+        result = _result(payload, name, size)
+        if state_key:
+            queue.set_setting(state_key, "")
+        return result
+    except (requests.RequestException, FileNextError) as exc:
+        if isinstance(exc, FileNextError) and exc.status in (400, 401, 403, 404):
+            # Preserve resumable state except when the API says the upload no longer exists.
+            if exc.status == 404 and state_key:
+                queue.set_setting(state_key, "")
+        if isinstance(exc, FileNextError):
+            raise
+        raise FileNextError(f"FileNext chunked upload interrupted (upload_id={upload_id}): {exc}") from exc
+
+
+def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], None] | None = None,
+                state_key: str | None = None) -> dict:
     file_path = Path(path)
     if not file_path.is_file() or file_path.stat().st_size <= 0:
         raise FileNextError(f"Upload file is missing or empty: {file_path.name}", retryable=False)
-    size = file_path.stat().st_size
-    if size > MAX_STANDARD_UPLOAD_BYTES:
-        raise FileNextError(
-            "File exceeds FileNext's verified 2 GiB standard-upload limit. "
-            "No splitting was performed; resumable upload support is not available in this integration.",
-            status=413, retryable=False,
-        )
-    name = file_path.name
-    if not name or "/" in name or "\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+    size, name = file_path.stat().st_size, file_path.name
+    if not name or "/" in name or "\\\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise FileNextError("Invalid upload filename.", retryable=False)
 
     with _upload_lock:
@@ -79,50 +229,19 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
             cursor = 0
         ordered = keys[cursor:] + keys[:cursor]
         queue.set_setting("filenext_key_cursor", str((cursor + 1) % len(keys)))
+
     last_error = None
     for key in ordered:
-        file_handle = file_path.open("rb")
         try:
-            encoder = MultipartEncoder(fields={
-                "file": (name, file_handle, "application/octet-stream"),
-                "name": name,
-            })
-            def update(monitor):
-                if on_progress:
-                    on_progress(min(monitor.bytes_read, monitor.len), monitor.len)
-            monitor = MultipartEncoderMonitor(encoder, update)
-            response = requests.post(
-                f"{API_BASE}/upload",
-                data=monitor,
-                headers={
-                    "Content-Type": encoder.content_type,
-                    "Authorization": f"Bearer {key}",
-                },
-                timeout=(30, 600),
-            )
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = {}
-            if response.status_code < 200 or response.status_code >= 300:
-                message = str(payload.get("error") or payload.get("code") or f"FileNext returned HTTP {response.status_code}")
-                last_error = FileNextError(message, status=response.status_code)
-                if response.status_code in (401, 403):
-                    continue
-                raise last_error
-            file_id = str(payload.get("file_id") or "")
-            share_url = str(payload.get("share_url") or "")
-            if not file_id or not share_url:
-                raise FileNextError("FileNext returned an incomplete upload response.", status=response.status_code)
-            return {
-                "file_id": file_id,
-                "file_name": str(payload.get("name") or name),
-                "file_size": int(payload.get("size") or size),
-                "share_url": share_url,
-            }
+            if size <= ONE_REQUEST_MAX:
+                return _upload_small(file_path, key, name, size, on_progress)
+            return _chunked_upload(file_path, key, name, size, queue, state_key, on_progress)
+        except FileNextError as exc:
+            last_error = exc
+            if exc.status in (401, 403):
+                continue
+            raise
         except requests.RequestException as exc:
-            last_error = FileNextError(f"FileNext connection failed: {exc}", status=0)
-            raise last_error from exc
-        finally:
-            file_handle.close()
+            raise FileNextError(f"FileNext connection failed: {exc}") from exc
     raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
+"
