@@ -851,82 +851,53 @@ async def start_cmd(client, message):
 
 
 async def render_dashboard(target, *, edit: bool = False):
-    counts, active_jobs, destination, mode, download_workers, upload_workers = await asyncio.gather(
+    counts, upload_workers, download_workers = await asyncio.gather(
         asyncio.to_thread(queue.counts),
-        asyncio.to_thread(queue.list_active_jobs, 4),
-        asyncio.to_thread(queue.get_setting, "upload_channel", ""),
-        asyncio.to_thread(queue.get_setting, "upload_destination", "telegram"),
+        asyncio.to_thread(queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)),
         asyncio.to_thread(queue.get_setting, "download_concurrency", str(MAX_WORKERS)),
-        asyncio.to_thread(queue.get_setting, "upload_concurrency", "1"),
     )
     usage = shutil.disk_usage(WORK)
-    free_gb = usage.free / (1024 ** 3)
-    total_gb = usage.total / (1024 ** 3)
-    used_gb = usage.used / (1024 ** 3)
+    free_gb, total_gb, used_gb = usage.free / 1024**3, usage.total / 1024**3, usage.used / 1024**3
+    downloads, uploads = int(counts.get("downloading", 0) or 0), int(counts.get("uploading", 0) or 0)
+    ready, queued = int(counts.get("ready", 0) or 0), int(counts.get("queued", 0) or 0)
     download_limit = max(1, int(download_workers or MAX_WORKERS))
-    upload_limit = max(1, int(upload_workers or 1))
-    downloads = int(counts.get("downloading", 0) or 0)
-    uploads = int(counts.get("uploading", 0) or 0)
-    ready = int(counts.get("ready", 0) or 0)
-    queued = int(counts.get("queued", 0) or 0)
+    upload_limit = max(1, int(upload_workers or MAX_UPLOAD_WORKERS))
     active = downloads + uploads + ready
-    secondary_online = bool(_secondary_upload_client and _secondary_upload_client.is_connected)
-    secondary_label = "Connected" if secondary_online else ("Configured · offline" if SECONDARY_CONFIGURED else "Not configured")
-    channel_label = html.escape(str(destination or "Not set"))
-    mode_label = html.escape(str(mode or "telegram").replace("_", " ").title())
-    if active:
-        state_label, state_icon = "WORKING", "🟢"
-    elif queued:
-        state_label, state_icon = "QUEUED", "🟡"
-    else:
-        state_label, state_icon = "IDLE", "⚪"
-
+    state_label, state_icon = ("WORKING", "🟢") if active else (("QUEUED", "🟡") if queued else ("IDLE", "⚪"))
     lines = [
-        "⚡ <b>TMJDLC</b>  <i>Control Center</i>",
-        f"{state_icon} <b>{state_label}</b>  ·  <i>Transfer manager</i>",
+        "⚡ <b>TMJDLC</b> · <i>Control Center</i>",
+        f"{state_icon} <b>{state_label}</b> · FileNext delivery",
         "",
-        "┌ <b>LIVE TRANSFERS</b>",
-        f"│  ⬇️ Downloads     <b>{downloads}/{download_limit}</b>",
-        f"│  ⬆️ Uploads         <b>{uploads}/{upload_limit}</b>",
-        f"│  📦 Ready buffer   <b>{ready}</b>",
-        f"└  🕒 Waiting queue  <b>{queued}</b>",
+        f"⬇️ Downloads <b>{downloads}/{download_limit}</b>",
+        f"☁️ FileNext uploads <b>{uploads}/{upload_limit}</b>",
+        f"📦 Ready <b>{ready}</b> · 🕒 Waiting <b>{queued}</b>",
         "",
-        "┌ <b>CONFIGURATION</b>",
-        f"│  🎯 Destination   <code>{channel_label}</code>",
-        f"│  📤 Delivery          <b>{mode_label}</b>",
-        f"│  🤖 Secondary       <b>{html.escape(secondary_label)}</b>",
+        f"💽 Storage <b>{free_gb:.1f} GiB free</b> / {total_gb:.1f} GiB",
+        f"Used <b>{used_gb:.1f} GiB</b> · Low-space limit {MIN_FREE_DISK_GB:.1f} GiB",
         "",
-        "┌ <b>RUNTIME STORAGE</b>",
-        f"│  <b>{free_gb:.1f} GiB free</b> / {total_gb:.1f} GiB",
-        f"└  Used <b>{used_gb:.1f} GiB</b>  ·  Low-space limit {MIN_FREE_DISK_GB:.1f} GiB",
+        f"✅ Completed <b>{counts.get('completed', 0)}</b> · ❌ Failed <b>{counts.get('failed', 0)}</b>",
         "",
-        f"✅ Completed <b>{counts.get('completed', 0)}</b>   ·   ❌ Failed <b>{counts.get('failed', 0)}</b>",
+        "☁️ <b>Only video destination: FileNext</b>",
     ]
-    if not destination:
-        lines.extend([
-            "",
-            "⚠️ <b>Setup needed</b> · Send <code>@channelusername</code> or forward a post from your private upload channel.",
-            "<i>I'll verify posting access and save the destination.</i>",
-        ])
-    if active_jobs:
-        lines.extend(["", "✦ <b>RECENT ACTIVITY</b>"])
-        for job in active_jobs[:3]:
-            status = str(job.get("status") or "working").upper()
-            code = video_title_from_url(str(job.get("post_url") or ""), str(job.get("video_id") or "unknown"))
-            percent = max(0, min(100, int(job.get("progress_percent") or 0)))
-            stage_icon = "⬇️" if status == "DOWNLOADING" else ("⬆️" if status == "UPLOADING" else "📦")
-            progress = f" · <b>{percent}%</b>" if status in {"DOWNLOADING", "UPLOADING"} else ""
-            lines.append(f"{stage_icon} <code>{html.escape(code)}</code>  <b>{html.escape(status)}</b>{progress}")
-    body = "\n".join(lines)[:3900]
-    markup = build_panel_keyboard()
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("⬇️ Download", callback_data="home:download"),
+         InlineKeyboardButton("📚 Batch", callback_data="home:batch")],
+        [InlineKeyboardButton("📋 Queue", callback_data="home:queue"),
+         InlineKeyboardButton("⚙️ Settings", callback_data="home:settings")],
+        [InlineKeyboardButton("☁️ FileNext", callback_data="home:destination"),
+         InlineKeyboardButton("💽 Storage", callback_data="home:storage")],
+        [InlineKeyboardButton("⚡ Live Processes", callback_data="home:processes")],
+    ])
+    text_body = "\n".join(lines)
     if edit:
         try:
-            return await target.edit_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+            return await target.edit_text(text_body, reply_markup=markup, parse_mode=ParseMode.HTML)
         except Exception as exc:
             if "MESSAGE_NOT_MODIFIED" in str(exc):
                 return target
             raise
-    return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+    return await target.reply_text(text_body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
 
 async def panel_cmd(client, message):
     if await deny(message): return
