@@ -27,10 +27,7 @@ python -m playwright install --with-deps chromium
 Current runtime configuration:
 
 - `TG_BOT_TOKEN`
-- `TG_API_ID`
-- `TG_API_HASH`
-
-The current command/control layer still uses Pyrogram, so the API ID and API hash are required by that layer. They are not used for video uploads. FileNext API keys are added through the bot and stored in SQLite; no FileNext key environment variable is required.
+The command/control layer uses `python-telegram-bot` over the official Telegram Bot API. Only the bot token is required; no API ID, API hash, MTProto session, or user account is used. FileNext API keys are added through the bot and stored in SQLite; no FileNext key environment variable is required.
 
 The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with `TMJDLC_DB_PATH`. SQLite file permissions are restricted where the host supports it. Local SQLite is not automatically backed up off-host yet.
 
