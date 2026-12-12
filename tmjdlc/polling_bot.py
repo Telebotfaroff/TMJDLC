@@ -274,21 +274,30 @@ async def status_edit(chat_id: int | None, message_id: int | None, text: str) ->
     if not chat_id or not message_id or not progress_notifications_enabled:
         return
     key = (int(chat_id), int(message_id))
-    lock = _status_edit_locks.setdefault(key, asyncio.Lock())
-    async with lock:
-        try:
-            await edit_telegram_message(
-                key[0], key[1], str(text), parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
-        except Exception as exc:
-            message = str(exc).lower()
-            if "message is not modified" in message:
-                return
-            log.warning(
-                "Could not update job status message | chat_id=%s message_id=%s: %s",
-                key[0], key[1], exc,
-            )
+    chat_lock = _chat_status_edit_locks.setdefault(key[0], asyncio.Lock())
+    async with chat_lock:
+        delay = CHAT_EDIT_INTERVAL_SECONDS - (
+            time.monotonic() - _chat_status_edit_last_sent.get(key[0], 0.0)
+        )
+        if delay > 0:
+            await asyncio.sleep(delay)
+        message_lock = _status_edit_locks.setdefault(key, asyncio.Lock())
+        async with message_lock:
+            try:
+                await edit_telegram_message(
+                    key[0], key[1], str(text), parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+                _chat_status_edit_last_sent[key[0]] = time.monotonic()
+            except Exception as exc:
+                _chat_status_edit_last_sent[key[0]] = time.monotonic()
+                message = str(exc).lower()
+                if 'message is not modified' in message:
+                    return
+                log.warning(
+                    'Could not update job status message | chat_id=%s message_id=%s: %s',
+                    key[0], key[1], exc,
+                )
 
 
 async def refresh_live_dashboard(chat_id: int) -> None:
@@ -1288,7 +1297,6 @@ async def render_processes(target, *, edit: bool = False):
                 )
                 continue
 
-            speed = metric.get("speed")
             done = metric.get("done")
             total = metric.get("total")
             eta = metric.get("eta")
@@ -1296,7 +1304,6 @@ async def render_processes(target, *, edit: bool = False):
                 f"{_fmt_bytes(done)} / {_fmt_bytes(total)}"
                 if total else (_fmt_bytes(done) if done is not None else "size pending")
             )
-            speed_text = f"{_fmt_bytes(speed)}/s" if speed else "—"
             eta_text = _fmt_eta(eta)
             icon = "⬇️" if kind == "download" else "⬆️"
             bar = _progress_bar(percent, 12)
@@ -1307,8 +1314,7 @@ async def render_processes(target, *, edit: bool = False):
                 f"   {icon} <code>{bar}</code> · 📦 {size_text}"
             )
             lines.append(
-                f"   ⚡ {speed_text} · ⏳ {eta_text} · W{worker} · "
-                f"🔁 {attempt}/{max_attempts}"
+                f"   ⏳ {eta_text} · W{worker} · 🔁 {attempt}/{max_attempts}"
             )
         if display_limit is not None and len(items) > display_limit:
             lines.append(f"<i>…and {len(items) - display_limit} more ready</i>")
