@@ -7,4 +7,5 @@ pydantic>=2.10,<3
 pytest>=8,<9
 yt-dlp>=2025.1
 playwright>=1.50,<2
-wzgram
+
+python-telegram-bot>=21,<23
