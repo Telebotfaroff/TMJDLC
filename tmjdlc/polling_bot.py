@@ -54,7 +54,7 @@ MIN_FREE_DISK_GB = float(os.getenv("TMJDLC_MIN_FREE_DISK_GB", "3"))
 AUTO_CLEAN = os.getenv("TMJDLC_AUTO_CLEAN", "true").strip().lower() in {"1", "true", "yes", "on"}
 PROGRESS_STEP = max(1, int(os.getenv("TMJDLC_NOTIFY_PROGRESS_STEP", "5")))
 PROGRESS_INTERVAL_SECONDS = max(3.0, float(os.getenv("TMJDLC_NOTIFY_INTERVAL_SECONDS", "5")))
-CHAT_EDIT_INTERVAL_SECONDS = max(1.0, float(os.getenv("TMJDLC_CHAT_EDIT_INTERVAL_SECONDS", "1.2")))
+CHAT_EDIT_INTERVAL_SECONDS = max(4.0, float(os.getenv("TMJDLC_CHAT_EDIT_INTERVAL_SECONDS", "4.0")))
 VIDEO_ID = re.compile(r"/video/(\d+)", re.I)
 CHANNEL_URL = re.compile(r"https?://(?:www\.)?javtiful\.com/channel/[\w-]+/?(?:\?[^\s]*)?", re.I)
 
@@ -263,6 +263,47 @@ async def _heartbeat(job_id: int, identity: str, lost: asyncio.Event, stop: asyn
             log.warning("Worker lease lost or cancellation requested | job_id=%s", job_id)
             lost.set()
             return
+
+
+
+async def status_edit(chat_id: int | None, message_id: int | None, text: str) -> None:
+    """Best-effort, serialized edit for a job's Telegram status message.
+
+    Notification failures must never fail or requeue a media job.
+    """
+    if not chat_id or not message_id or not progress_notifications_enabled:
+        return
+    key = (int(chat_id), int(message_id))
+    lock = _status_edit_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        try:
+            await edit_telegram_message(
+                key[0], key[1], str(text), parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            message = str(exc).lower()
+            if "message is not modified" in message:
+                return
+            log.warning(
+                "Could not update job status message | chat_id=%s message_id=%s: %s",
+                key[0], key[1], exc,
+            )
+
+
+async def refresh_live_dashboard(chat_id: int) -> None:
+    """Refresh a registered live dashboard, if this chat has one.
+
+    A normal /start dashboard is an ordinary reply and is not registered as a
+    live message. In that case there is nothing to refresh; job notifications
+    continue independently.
+    """
+    message_id = _universal_status_message_ids.get(int(chat_id))
+    if not message_id:
+        return
+    # The live dashboard message is optional. Avoid creating extra Telegram
+    # traffic here; its next explicit /start or /panel request renders fresh data.
+    return None
 
 
 async def download_job(job: dict, identity: str):
