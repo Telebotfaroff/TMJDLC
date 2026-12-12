@@ -1,4 +1,7 @@
+import asyncio
 from pathlib import Path
+
+from aiohttp import web
 
 import pytest
 
@@ -148,3 +151,84 @@ def test_large_upload_resumes_existing_upload(monkeypatch, tmp_path: Path):
     assert result["file_id"] == "resumed"
     assert [call[2] for call in calls if call[0] == "PUT"] == [b"efgh"]
     assert queue.get_setting("saved") == ""
+
+
+def test_async_chunked_upload_reuses_session_and_runs_parts_concurrently(monkeypatch, tmp_path: Path):
+    async def scenario():
+        queue = FakeQueue({"filenext_api_keys": '["fn_live_' + "a" * 20 + '"]'})
+        source = tmp_path / "async-large.mp4"
+        source.write_bytes(b"abcdefghij")
+        monkeypatch.setattr(filenext, "ONE_REQUEST_MAX", 5)
+
+        state = {"parts": {}, "active": 0, "peak": 0}
+        lock = asyncio.Lock()
+
+        async def start_upload(request):
+            return web.json_response({
+                "upload_id": "async-up-1",
+                "part_size": 4,
+                "part_count": 3,
+                "parts": [{"part_number": 1, "url": str(request.url).split("/api/")[0] + "/storage/1"}],
+                "uploaded_parts": [],
+            }, status=201)
+
+        async def part_urls(request):
+            payload = await request.json()
+            base = str(request.url).split("/api/")[0]
+            return web.json_response({
+                "parts": [
+                    {"part_number": number, "url": f"{base}/storage/{number}"}
+                    for number in payload["part_numbers"]
+                ]
+            })
+
+        async def store_part(request):
+            number = int(request.match_info["number"])
+            data = await request.read()
+            async with lock:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            await asyncio.sleep(0.05)
+            state["parts"][number] = data
+            async with lock:
+                state["active"] -= 1
+            return web.Response(status=200)
+
+        async def complete_upload(_request):
+            return web.json_response({
+                "file_id": "async-file",
+                "name": source.name,
+                "size": source.stat().st_size,
+                "share_url": "https://videonext.in/s/async",
+            }, status=201)
+
+        app = web.Application()
+        app.router.add_post("/api/v1/uploads", start_upload)
+        app.router.add_post("/api/v1/uploads/async-up-1/parts", part_urls)
+        app.router.add_put("/storage/{number}", store_part)
+        app.router.add_post("/api/v1/uploads/async-up-1/complete", complete_upload)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(filenext, "API_BASE", f"http://127.0.0.1:{port}/api/v1")
+        progress = []
+        try:
+            result = await filenext.upload_file_async(
+                queue, source, on_progress=lambda done, total: progress.append((done, total)),
+                chunk_workers=3,
+            )
+        finally:
+            await runner.cleanup()
+
+        assert result["file_id"] == "async-file"
+        assert result["share_url"] == "https://videonext.in/s/async"
+        assert state["parts"] == {1: b"abcd", 2: b"efgh", 3: b"ij"}
+        assert state["peak"] >= 2
+        assert progress[-1] == (10, 10)
+        assert queue.get_setting("filenext_upload_state_" + __import__("hashlib").sha256(
+            str(source.resolve()).encode("utf-8")
+        ).hexdigest()) == ""
+
+    asyncio.run(scenario())
