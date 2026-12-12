@@ -243,6 +243,27 @@ app.send_message = _guarded_app_send_message
 app.edit_message_text = _guarded_app_edit_message_text
 
 
+async def _heartbeat(job_id: int, identity: str, lost: asyncio.Event, stop: asyncio.Event):
+    """Renew a claimed job lease until the worker finishes or loses ownership."""
+    interval = max(5.0, LEASE / 3)
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            renewed = await asyncio.to_thread(queue.heartbeat, job_id, identity, LEASE)
+        except Exception:
+            log.exception("Could not renew worker lease | job_id=%s", job_id)
+            lost.set()
+            return
+        if not renewed:
+            log.warning("Worker lease lost or cancellation requested | job_id=%s", job_id)
+            lost.set()
+            return
+
+
 async def download_job(job: dict, identity: str):
     """Download and prepare one video, then hand it to the durable upload queue."""
     jid, vid, url = int(job["id"]), str(job["video_id"]), str(job["post_url"])
