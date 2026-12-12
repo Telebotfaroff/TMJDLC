@@ -2851,28 +2851,34 @@ async def render_search_result(client, message, uid: int):
         uid, index > 0 or int(session.get("page", 1)) > 1,
         index + 1 < len(results) or bool(session.get("has_next")),
     )
-    photo = None
+    image_bytes = None
     if item.get("thumbnail"):
         try:
             from tmjdlc.providers.javtiful.search import fetch_thumbnail_bytes
             image_bytes = await asyncio.to_thread(fetch_thumbnail_bytes, item["thumbnail"])
-            photo = BytesIO(image_bytes)
-            photo.name = f"javtiful-{item.get('video_id', index)}.jpg"
+            if not image_bytes:
+                raise ValueError("Downloaded thumbnail is empty.")
         except Exception as exc:
             log.info("Could not fetch Javtiful search thumbnail; using text card: %s", exc)
+            image_bytes = None
 
     is_photo = bool(getattr(message, "photo", None))
     try:
-        if photo is not None:
-            media = InputMediaPhoto(media=photo, caption=caption, parse_mode=ParseMode.HTML)
+        if image_bytes is not None:
+            filename = f"javtiful-{item.get('video_id', index)}.jpg"
             if is_photo:
+                media_photo = BytesIO(image_bytes)
+                media_photo.name = filename
+                media = InputMediaPhoto(media=media_photo, caption=caption, parse_mode=ParseMode.HTML)
                 await client.edit_message_media(
                     chat_id=message.chat.id, message_id=message.message_id,
                     media=media, reply_markup=keyboard,
                 )
             else:
+                send_photo = BytesIO(image_bytes)
+                send_photo.name = filename
                 sent = await client.send_photo(
-                    chat_id=message.chat.id, photo=photo, caption=caption,
+                    chat_id=message.chat.id, photo=send_photo, caption=caption,
                     parse_mode=ParseMode.HTML, reply_markup=keyboard,
                 )
                 try:
