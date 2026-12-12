@@ -92,7 +92,7 @@ def probe_video(path: Path) -> dict:
 if not TOKEN or not API_ID or not API_HASH or not ADMINS:
     raise RuntimeError("Add TG_BOT_TOKEN, TG_API_ID, TG_API_HASH and TG_ADMIN_IDS to config/secrets.json in the private GitHub data repository.")
 
-queue = JobQueue(max_attempts=int(os.getenv("TMJDLC_JOB_MAX_ATTEMPTS", "3"))
+queue = JobQueue(max_attempts=int(os.getenv("TMJDLC_JOB_MAX_ATTEMPTS", "3"))))
 WORK.mkdir(parents=True, exist_ok=True)
 worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
 workers: list[asyncio.Task] = []
