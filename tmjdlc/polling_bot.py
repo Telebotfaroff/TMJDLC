@@ -710,6 +710,10 @@ async def process_job(job: dict, identity: str):
             raise asyncio.CancelledError("Cancellation requested.")
 
     title = video_title_from_url(url, vid)
+    # Metadata must also be restored when the download stage was completed by
+    # a previous worker; otherwise completion publishing references unbound locals.
+    page_title = None
+    website_thumbnail = None
     notify_chat = chat_id or job.get("requested_by")
     if progress_notifications_enabled and notify_chat and not message_id:
         try:
@@ -723,6 +727,9 @@ async def process_job(job: dict, identity: str):
     try:
         download_stage = await asyncio.to_thread(queue.stage_done, jid, "download")
         path = Path(download_stage["path"]) if download_stage and download_stage.get("path") else None
+        if download_stage:
+            page_title = str(download_stage.get("page_title") or "").strip() or None
+            website_thumbnail = str(download_stage.get("thumbnail_url") or "").strip() or None
         if not path or not path.is_file() or path.stat().st_size == 0:
             check_stop()
             await status_edit(chat_id, message_id, f"⬇️ Downloading {vid} (attempt {job['attempts']})…")
