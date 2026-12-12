@@ -1462,7 +1462,6 @@ async def text_handler(client, message):
         status = await message.reply_text("🔎 Inspecting Javtiful channel…")
         try:
             info = await asyncio.to_thread(JavtifulChannelScraper().inspect, text)
-            await persist_channel_info(info)
             channel_state[uid] = {
                 "info": info, "selection": "new", "quality": 720,
                 "skip_existing": True,
