@@ -251,7 +251,7 @@ def main() -> int:
                         }
                         return null;
                     };
-                    const clean = (value) => value ? value.replace(/\\s+/g, ' ').trim() : null;
+                    const clean = (value) => value ? value.replace(/\s+/g, ' ').trim() : null;
                     const title = clean(
                         meta(['meta[property="og:title"]', 'meta[name="twitter:title"]']) ||
                         document.querySelector('h1')?.innerText ||
