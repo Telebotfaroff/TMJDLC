@@ -1452,12 +1452,18 @@ async def start_cmd(client, message):
     if not message.from_user:
         return
     body = (
-        "👋 <b>Welcome to the Javtiful → FileNext bot</b>\n\n"
-        "1. Connect your personal FileNext API key with /setkey.\n"
-        "2. Optional: send /setchannel, then forward any post from your channel. I'll detect it and verify that I can post there. Use /setchannel off to disconnect it.\n"
-        "3. Send a Javtiful video URL here to start a download. Your FileNext link will be sent to this private chat and, if connected, your channel.\n\n"
-        "Each user can have one active task. Admin-configured global limit applies independently to downloads and FileNext uploads, subject to RAM and disk safety.\n\n"
-        "Personal commands: /setkey · /setchannel · /samples · /help"
+        "👋 <b>Welcome!</b>\n"
+        "Turn Javtiful videos into FileNext share links.\n\n"
+        "<b>How to use</b>\n"
+        "1️⃣ Connect your FileNext API key with /setkey.\n"
+        "2️⃣ Send a Javtiful video link, or search with /search KEYWORD.\n"
+        "3️⃣ I'll download the video, upload it to your FileNext account, and send the share link here.\n\n"
+        "<b>Your queue</b>\n"
+        "• 1 active download at a time.\n"
+        "• Up to 5 more videos waiting in your personal queue.\n"
+        "• Downloads start automatically when a slot is free.\n\n"
+        "📢 Optional: use /setchannel to also publish completed links to your Telegram channel.\n\n"
+        "Use /help to see your commands."
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
