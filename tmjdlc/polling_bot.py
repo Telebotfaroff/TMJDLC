@@ -2929,8 +2929,50 @@ async def log_update(client, message):
     log.info("Telegram update received | user_id=%s | chat_id=%s | text=%s | admin=%s",
              message.from_user.id if message.from_user else None,
              message.chat.id if message.chat else None,
-             (message.text or "")[:120],
+             ("[redacted]" if (message.text or "").startswith("/addkey ") else (message.text or "")[:120]),
              bool(message.from_user and message.from_user.id in ADMINS))
+
+
+async def addkey_cmd(client, message):
+    if not message.from_user or message.from_user.id not in ADMINS:
+        return await message.reply_text("⛔ Admin only.")
+    from tmjdlc.filenext import add_api_key
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2:
+        return await message.reply_text("Usage: /addkey fn_live_YOUR_API_KEY")
+    try:
+        count = await asyncio.to_thread(add_api_key, queue, parts[1].strip())
+    except ValueError as exc:
+        return await message.reply_text(html.escape(str(exc)))
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    await send_telegram_message(message.chat.id, f"✅ FileNext key saved in SQLite. Configured keys: <b>{count}</b>.", parse_mode=ParseMode.HTML)
+
+
+async def keys_cmd(client, message):
+    if not message.from_user or message.from_user.id not in ADMINS:
+        return await message.reply_text("⛔ Admin only.")
+    from tmjdlc.filenext import list_api_keys
+    keys = await asyncio.to_thread(list_api_keys, queue)
+    if not keys:
+        return await message.reply_text("No FileNext API keys configured. Add one with /addkey.")
+    lines = ["🔑 <b>FileNext API keys</b>"]
+    lines.extend(f"{index}. <code>••••{html.escape(key[-4:])}</code>" for index, key in enumerate(keys, 1))
+    lines.append("\nRemove a key with /delkey SLOT.")
+    await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+async def delkey_cmd(client, message):
+    if not message.from_user or message.from_user.id not in ADMINS:
+        return await message.reply_text("⛔ Admin only.")
+    from tmjdlc.filenext import remove_api_key
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[1].strip().isdigit():
+        return await message.reply_text("Usage: /delkey SLOT (example: /delkey 1)")
+    removed = await asyncio.to_thread(remove_api_key, queue, int(parts[1].strip()))
+    await message.reply_text("✅ FileNext key removed." if removed else "No key exists in that slot.")
 
 
 async def register_telegram_commands(client):
@@ -2949,7 +2991,7 @@ async def register_telegram_commands(client):
         BotCommand("settings", "Configure workers and upload options"),
         BotCommand("commands", "Customize the bot's inline menu"),
         BotCommand("setup", "Configure the upload destination"),
-        BotCommand("setupload", "Set the Telegram upload channel"),
+        BotCommand("addkey", "Add a FileNext API key"),\n        BotCommand("keys", "List FileNext API key slots"),\n        BotCommand("delkey", "Remove a FileNext API key"),
         BotCommand("cancelsetup", "Cancel the current setup"),
         BotCommand("cancel", "Cancel a job by its ID"),
         BotCommand("retry", "Retry a failed job by its ID"),
@@ -3032,7 +3074,7 @@ app.add_handler(MessageHandler(queue_cmd, filters.command("queue") & filters.pri
 app.add_handler(MessageHandler(setup_cmd, filters.command("setup") & filters.private))
 app.add_handler(MessageHandler(setupload_cmd, filters.command("setupload") & filters.private))
 app.add_handler(MessageHandler(cancelsetup_cmd, filters.command("cancelsetup") & filters.private))
-app.add_handler(MessageHandler(dl_cmd, filters.command("dl") & filters.private))
+app.add_handler(MessageHandler(addkey_cmd, filters.command("addkey") & filters.private))\napp.add_handler(MessageHandler(keys_cmd, filters.command("keys") & filters.private))\napp.add_handler(MessageHandler(delkey_cmd, filters.command("delkey") & filters.private))\napp.add_handler(MessageHandler(dl_cmd, filters.command("dl") & filters.private))
 app.add_handler(MessageHandler(cancel_cmd, filters.command("cancel") & filters.private))
 app.add_handler(MessageHandler(retry_cmd, filters.command("retry") & filters.private))
 app.add_handler(CallbackQueryHandler(callback_handler, filters.regex(r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:)")))
