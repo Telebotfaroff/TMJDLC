@@ -1709,6 +1709,8 @@ def selected_batch_pages(state: dict) -> list[int]:
 
 
 async def queue_channel_batch(message, uid: int):
+    if not await prompt_for_user_api_key(message, uid):
+        return
     state = channel_state.get(uid)
     if not state:
         return await message.edit_text("Batch session expired. Send /batch CHANNEL_URL again.")
@@ -2179,16 +2181,38 @@ async def resource_monitor_loop():
             await asyncio.sleep(15)
 
 
+async def prompt_for_user_api_key(message, uid: int) -> bool:
+    """Prompt users to connect their own FileNext API key before queuing uploads."""
+    from tmjdlc.filenext import get_user_api_key
+    user_key = await asyncio.to_thread(get_user_api_key, queue, uid)
+    if user_key:
+        return True
+    body = (
+        "🔑 <b>One quick setup before your first upload!</b>\n\n"
+        "To use TMJDLC, connect your own <b>FileNext API key</b>. "
+        "This lets me upload videos directly to your FileNext account and send you the share link.\n\n"
+        "1. Tap <b>Get my API key</b> below and sign in to FileNext.\n"
+        "2. Create or copy your API key from the API Keys page.\n"
+        "3. Come back here and tap <b>Connect my key</b> (or send <code>/setkey</code>).\n\n"
+        "🔒 Your key is saved privately for your account. I'll delete the message you send it in."
+    )
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔑 Get my FileNext API key", url="https://filenext.in/account/api-keys")],
+        [InlineKeyboardButton("✅ Connect my key", callback_data="userkey:setup")],
+    ])
+    await message.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML,
+                             disable_web_page_preview=True)
+    return False
+
+
 async def queue_single_url(message, url: str, requested_by: int | None = None):
     global parallel
     match = VIDEO_ID.search(url)
     if not match:
         return await message.reply_text("Send a valid Javtiful video URL.")
     uid = int(requested_by or message.from_user.id)
-    from tmjdlc.filenext import get_user_api_key, get_user_channel
-    user_key = await asyncio.to_thread(get_user_api_key, queue, uid)
-    if not user_key:
-        return await message.reply_text("Connect your personal FileNext key first with /setkey.")
+    if not await prompt_for_user_api_key(message, uid):
+        return
     async with submission_lock:
         limit = detect_global_task_limit()
         parallel = max(0, min(MAX_WORKERS, limit))
@@ -2436,6 +2460,14 @@ async def text_handler(client, message):
 async def callback_handler(client, callback):
     uid = callback.from_user.id
     data = callback.data or ""
+    if data == "userkey:setup":
+        user_key_input_state.add(int(uid))
+        await callback.answer()
+        return await callback.message.reply_text(
+            "🔐 Send your FileNext API key in your next message. I'll validate and save it, "
+            "then automatically delete the message containing your key. Send CANCEL to stop.",
+            parse_mode=ParseMode.HTML,
+        )
     # Per-user screenshot preferences are available to every bot user.
     if data.startswith("search:"):
         return await search_callback(client, callback, uid, data)
