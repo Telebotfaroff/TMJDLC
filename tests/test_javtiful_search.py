@@ -30,3 +30,53 @@ def test_parse_search_results_handles_empty_page():
     results, has_next = parse_search_results("<html><body>No results</body></html>")
     assert results == []
     assert has_next is False
+
+
+
+def test_fetch_thumbnail_bytes_downloads_image(monkeypatch):
+    from tmjdlc.providers.javtiful import search as search_module
+
+    class FakeResponse:
+        headers = {"Content-Type": "image/jpeg", "Content-Length": "4"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield b"im"
+            yield b"ag"
+
+    def fake_get(url, **kwargs):
+        assert url == "https://cdn.example/cover.jpg"
+        assert kwargs["stream"] is True
+        return FakeResponse()
+
+    monkeypatch.setattr(search_module.requests, "get", fake_get)
+    assert search_module.fetch_thumbnail_bytes("https://cdn.example/cover.jpg") == b"imag"
+
+
+def test_fetch_thumbnail_bytes_rejects_non_image(monkeypatch):
+    from tmjdlc.providers.javtiful import search as search_module
+
+    class FakeResponse:
+        headers = {"Content-Type": "text/html"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(search_module.requests, "get", lambda *args, **kwargs: FakeResponse())
+    import pytest
+    with pytest.raises(ValueError, match="Thumbnail endpoint"):
+        search_module.fetch_thumbnail_bytes("https://cdn.example/cover.jpg")

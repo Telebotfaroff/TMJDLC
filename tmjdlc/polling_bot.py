@@ -13,6 +13,7 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from io import BytesIO
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -2850,8 +2851,14 @@ async def render_search_page(client, pager_message, uid: int, query: str, page: 
         ]])
         try:
             if item.get("thumbnail"):
+                from tmjdlc.providers.javtiful.search import fetch_thumbnail_bytes
+                image_bytes = await asyncio.to_thread(
+                    fetch_thumbnail_bytes, item["thumbnail"]
+                )
+                photo = BytesIO(image_bytes)
+                photo.name = f"javtiful-{item.get('video_id', index)}.jpg"
                 sent = await client.send_photo(
-                    chat_id=pager_message.chat.id, photo=item["thumbnail"],
+                    chat_id=pager_message.chat.id, photo=photo,
                     caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
                 )
             else:
