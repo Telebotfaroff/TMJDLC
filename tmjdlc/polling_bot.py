@@ -42,8 +42,8 @@ DEVELOPER_KEY = os.getenv("FILENEXT_DEVELOPER_KEY", "").strip()
 ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS", "300")))
-# Four download worker tasks are pre-created; the runtime setting activates 1–4.
-MAX_WORKERS = 4
+# Up to 40 download worker tasks are pre-created; live RAM/disk checks cap active jobs.
+MAX_WORKERS = 40
 MAX_UPLOAD_WORKERS = 4
 MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024  # FileNext-only branch: reject files above 2 GiB.
 DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
@@ -52,7 +52,7 @@ MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", 
 UPLOAD_QUEUE_POLL_SECONDS = max(1, int(os.getenv("TMJDLC_UPLOAD_QUEUE_POLL_SECONDS", "2")))
 LEASE = max(900, int(os.getenv("TMJDLC_JOB_LEASE_SECONDS", "3600")))
 WORK = Path(os.getenv("TMJDLC_WORK_DIR", "/content/tmjdlc-bot"))
-MIN_FREE_DISK_GB = float(os.getenv("TMJDLC_MIN_FREE_DISK_GB", "3"))
+MIN_FREE_DISK_GB = max(5.0, float(os.getenv("TMJDLC_MIN_FREE_DISK_GB", "5")))
 AUTO_CLEAN = os.getenv("TMJDLC_AUTO_CLEAN", "true").strip().lower() in {"1", "true", "yes", "on"}
 PROGRESS_STEP = max(1, int(os.getenv("TMJDLC_NOTIFY_PROGRESS_STEP", "5")))
 PROGRESS_INTERVAL_SECONDS = max(4.0, float(os.getenv("TMJDLC_NOTIFY_INTERVAL_SECONDS", "5")))
@@ -1020,8 +1020,9 @@ async def download_worker_loop(slot: int = 1):
                 await asyncio.sleep(UPLOAD_QUEUE_POLL_SECONDS)
                 continue
             free_gb = shutil.disk_usage(WORK).free / (1024 ** 3)
-            if free_gb < MIN_FREE_DISK_GB:
-                log.warning("Download paused: free disk %.2f GiB is below %.2f GiB", free_gb, MIN_FREE_DISK_GB)
+            min_free_disk_gb = get_min_free_disk_gb()
+            if free_gb < min_free_disk_gb:
+                log.warning("Download paused: free disk %.2f GiB is below %.2f GiB", free_gb, min_free_disk_gb)
                 await asyncio.sleep(max(POLL_SECONDS, 15))
                 continue
             active_global = await asyncio.to_thread(queue.active_job_count)
@@ -1212,10 +1213,10 @@ async def help_cmd(client, message):
         "• /samples — choose sample screenshots with ON/OFF buttons\n\n"
         "<b>Downloads</b>\n"
         "• Send a Javtiful video URL directly to start a download\n"
-        "• Each user can have one active task; requests are declined when server capacity is full\n\n"
+        "• Each user can have one active task; requests are declined when server capacity is full (up to 40 tasks, subject to RAM/storage)\n\n"
         "<b>Admin commands</b>\n"
         "• /dl URL · /batch URL · /queue · /cancel JOB_ID · /retry JOB_ID\n"
-        "• /settings · /panel · /processes · /storage\n"
+        "• /settings · /panel · /processes · /storage · /system\n"
         "• /addkey · /keys · /delkey · /earnings\n\n"
         "Videos are delivered only to FileNext. Files above 2 GiB are rejected without splitting."
     )
@@ -1437,7 +1438,7 @@ async def start_cmd(client, message):
         "1. Connect your personal FileNext API key with /setkey.\n"
         "2. Optional: send /setchannel, then forward any post from your channel. I'll detect it and verify that I can post there. Use /setchannel off to disconnect it.\n"
         "3. Send a Javtiful video URL here to start a download. Your FileNext link will be sent to this private chat and, if connected, your channel.\n\n"
-        "Each user can have one active task. If global server capacity is full, new requests are declined rather than queued.\n\n"
+        "Each user can have one active task. Global capacity scales up to 40 tasks based on available RAM and disk.\n\n"
         "Personal commands: /setkey · /setchannel · /samples · /help"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
@@ -1466,7 +1467,7 @@ async def render_dashboard(target, *, edit: bool = False):
         f"📦 Ready <b>{ready}</b> · 🕒 Waiting <b>{queued}</b>",
         "",
         f"💽 Storage <b>{free_gb:.1f} GiB free</b> / {total_gb:.1f} GiB",
-        f"Used <b>{used_gb:.1f} GiB</b> · Low-space limit {MIN_FREE_DISK_GB:.1f} GiB",
+        f"Used <b>{used_gb:.1f} GiB</b> · Protected reserve {get_min_free_disk_gb():.1f} GiB",
         "",
         f"✅ Completed <b>{counts.get('completed', 0)}</b> · ❌ Failed <b>{counts.get('failed', 0)}</b>",
         "",
@@ -1503,8 +1504,92 @@ async def storage_cmd(client, message):
     await message.reply_text(
         f"💽 TMJDLC Storage\nTotal: {usage.total / 1024**3:.1f} GiB\n"
         f"Used: {usage.used / 1024**3:.1f} GiB\nFree: {usage.free / 1024**3:.1f} GiB\n"
-        f"New downloads pause below {MIN_FREE_DISK_GB:.1f} GiB free."
+        f"New downloads pause at the protected reserve of {get_min_free_disk_gb():.1f} GiB."
     )
+
+
+def _system_memory_snapshot() -> tuple[int, int, int]:
+    """Return total, used, and available RAM, respecting container limits."""
+    values = {}
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            key, _, rest = line.partition(":")
+            if key in {"MemTotal", "MemAvailable"}:
+                values[key] = int(rest.strip().split()[0]) * 1024
+    except (OSError, ValueError, IndexError):
+        values = {}
+    total = int(values.get("MemTotal", 0))
+    available = int(values.get("MemAvailable", 0))
+    for limit_path, current_path in (
+        (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")),
+        (Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+         Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")),
+    ):
+        try:
+            limit_text = limit_path.read_text(encoding="utf-8").strip()
+            current = int(current_path.read_text(encoding="utf-8").strip())
+            if limit_text != "max":
+                limit = int(limit_text)
+                if 0 < limit < (1 << 60):
+                    total = limit
+                    available = max(0, limit - current)
+                    break
+        except (OSError, ValueError):
+            continue
+    if total <= 0:
+        try:
+            total = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+        except (ValueError, OSError, AttributeError):
+            total = 0
+    if available <= 0 and total:
+        available = min(total, _available_ram_bytes())
+    available = max(0, min(total, available)) if total else max(0, available)
+    return total, max(0, total - available), available
+
+
+def _process_rss_bytes() -> int:
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
+async def system_cmd(client, message):
+    if await deny(message):
+        return
+    gib = 1024 ** 3
+    total_ram, used_ram, free_ram = _system_memory_snapshot()
+    disk = shutil.disk_usage(WORK)
+    try:
+        load_text = " · ".join(f"{item:.2f}" for item in os.getloadavg())
+    except (AttributeError, OSError):
+        load_text = "Unavailable"
+    process_ram = _process_rss_bytes()
+    counts = await asyncio.to_thread(queue.counts)
+    active_jobs = sum(int(counts.get(key, 0) or 0) for key in ("downloading", "uploading", "ready"))
+    body = (
+        "🖥 <b>SYSTEM STATUS</b>\n\n"
+        "<b>RAM</b>\n"
+        f"Total: <b>{_fmt_bytes(total_ram)}</b>\n"
+        f"Used: <b>{_fmt_bytes(used_ram)}</b>\n"
+        f"Available: <b>{_fmt_bytes(free_ram)}</b>\n"
+        f"TMJDLC process: <b>{_fmt_bytes(process_ram)}</b>\n\n"
+        "<b>STORAGE</b>\n"
+        f"Work path: <code>{html.escape(str(WORK))}</code>\n"
+        f"Total: <b>{disk.total / gib:.2f} GiB</b>\n"
+        f"Used: <b>{disk.used / gib:.2f} GiB</b>\n"
+        f"Free: <b>{disk.free / gib:.2f} GiB</b>\n"
+        f"Protected reserve: <b>{get_min_free_disk_gb():.0f} GiB</b>\n\n"
+        "<b>CPU & TASKS</b>\n"
+        f"Logical CPUs: <b>{os.cpu_count() or 0}</b>\n"
+        f"Load average (1/5/15m): <code>{load_text}</code>\n"
+        f"Active tasks: <b>{active_jobs}/{parallel}</b>\n"
+        f"Global task ceiling: <b>{MAX_WORKERS}</b>"
+    )
+    await message.reply_text(body, parse_mode=ParseMode.HTML)
 
 
 def batch_keyboard(uid: int) -> InlineKeyboardMarkup:
@@ -1927,7 +2012,7 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
         )
         rows = [
             [InlineKeyboardButton("− Download", callback_data="settings:workers:down"),
-             InlineKeyboardButton(f"Downloads · {parallel}/4", callback_data="settings:workers:show"),
+             InlineKeyboardButton(f"Downloads · {parallel}/{MAX_WORKERS}", callback_data="settings:workers:show"),
              InlineKeyboardButton("+ Download", callback_data="settings:workers:up")],
             [InlineKeyboardButton(f"{n} uploads" + (" ✓" if upload_concurrency == n else ""),
                                   callback_data=f"settings:uploads:{n}") for n in (1, 2)],
@@ -1938,6 +2023,18 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
             [InlineKeyboardButton("Background pre-download · " + ("ON" if background_download else "OFF"),
                                   callback_data="settings:background_download:toggle")],
         ]
+    elif section == "storage":
+        reserve = get_min_free_disk_gb()
+        body = (
+            "💽 <b>STORAGE SAFETY RESERVE</b>\n\n"
+            f"Protected free space: <b>{reserve:.0f} GiB</b>\n"
+            "New downloads stop when free space approaches this reserve. "
+            "The live task cap also budgets up to 2 GiB per active task."
+        )
+        rows = [[InlineKeyboardButton(
+            f"{value} GiB" + (" ✓" if reserve == value else ""),
+            callback_data=f"settings:diskreserve:{value}",
+        ) for value in (5, 8, 10, 15)]]
     elif section == "destination":
         body = (
             "☁️ <b>FILENEXT DELIVERY</b>\n\n"
@@ -1961,6 +2058,7 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
         rows = [
             [InlineKeyboardButton("⚡ Workers & performance", callback_data="settings:section:workers")],
             [InlineKeyboardButton("☁️ FileNext delivery & keys", callback_data="settings:section:destination")],
+            [InlineKeyboardButton("💽 Storage reserve", callback_data="settings:section:storage")],
             [InlineKeyboardButton("📋 Queue management", callback_data="settings:section:queue")],
         ]
     rows.append([InlineKeyboardButton("‹ Settings", callback_data="settings:section:home"),
@@ -2012,13 +2110,23 @@ def _available_ram_bytes() -> int:
     return max(0, host_available)
 
 
+def get_min_free_disk_gb() -> float:
+    """Return the configured disk reserve, never allowing it below 5 GiB."""
+    try:
+        configured = float(queue.get_setting("min_free_disk_gb", str(MIN_FREE_DISK_GB)))
+    except (TypeError, ValueError, OverflowError):
+        configured = MIN_FREE_DISK_GB
+    return max(5.0, min(1024.0, configured))
+
+
 def detect_global_task_limit() -> int:
     """Conservative live concurrency cap based on available RAM and free disk."""
     gib = 1024 ** 3
     available_ram = _available_ram_bytes()
     free_disk = shutil.disk_usage(WORK).free
     ram_slots = max(0, (available_ram - 2 * gib) // (2 * gib))
-    disk_slots = max(0, (free_disk - int(MIN_FREE_DISK_GB * gib)) // (2 * gib))
+    reserve_bytes = int(get_min_free_disk_gb() * gib)
+    disk_slots = max(0, (free_disk - reserve_bytes) // (2 * gib))
     return int(max(0, min(MAX_WORKERS, ram_slots, disk_slots)))
 
 
@@ -2339,7 +2447,7 @@ async def callback_handler(client, callback):
     global parallel
     if data.startswith("settings:section:"):
         section = data.rsplit(":", 1)[-1]
-        if section not in {"home", "workers", "destination", "queue"}:
+        if section not in {"home", "workers", "storage", "destination", "queue"}:
             return await callback.answer("Unknown settings section.", show_alert=True)
         await callback.answer()
         return await settings_cmd(
@@ -2355,6 +2463,22 @@ async def callback_handler(client, callback):
     if data == "settings:key:list":
         await callback.answer()
         return await keys_cmd(client, callback.message)
+    if data.startswith("settings:diskreserve:"):
+        try:
+            value = float(data.rsplit(":", 1)[-1])
+        except ValueError:
+            return await callback.answer("Invalid storage reserve.", show_alert=True)
+        if value not in {5.0, 8.0, 10.0, 15.0}:
+            return await callback.answer("Choose 5, 8, 10, or 15 GiB.", show_alert=True)
+        await asyncio.to_thread(queue.set_setting, "min_free_disk_gb", str(value))
+        await asyncio.to_thread(queue.flush_snapshot)
+        parallel = detect_global_task_limit()
+        async with condition:
+            condition.notify_all()
+        await callback.answer(f"Protected free space set to {value:.0f} GiB.")
+        return await settings_cmd(
+            client, callback.message, check_access=False, edit=True, section="storage"
+        )
     if data.startswith("settings:uploads:"):
         value = int(data.rsplit(":", 1)[-1])
         if value not in {1, 2, 3, 4}:
@@ -2566,7 +2690,7 @@ async def callback_handler(client, callback):
         return await callback.message.edit_text(
             f"💽 <b>TMJDLC Storage</b>\nTotal: {usage.total / 1024**3:.1f} GiB\n"
             f"Used: {usage.used / 1024**3:.1f} GiB\nFree: {usage.free / 1024**3:.1f} GiB\n"
-            f"New downloads pause below {MIN_FREE_DISK_GB:.1f} GiB free.",
+            f"New downloads pause at the protected reserve of {get_min_free_disk_gb():.1f} GiB.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="home:show")]]),
             parse_mode=ParseMode.HTML,
         )
@@ -2785,7 +2909,10 @@ async def on_start(application):
         if not queue.db_path.exists() or queue.db_path.stat().st_size == 0:
             raise
     await asyncio.to_thread(queue.initialize)
-    if not await asyncio.to_thread(queue.get_setting, "download_concurrency", ""):
+    if not await asyncio.to_thread(queue.get_setting, "min_free_disk_gb", ""):
+        await asyncio.to_thread(queue.set_setting, "min_free_disk_gb", str(MIN_FREE_DISK_GB))
+        await asyncio.to_thread(queue.flush_snapshot)
+    if not await asyncio.to_thread(queue.get_setting, "download_concurrency", "")
         await asyncio.to_thread(queue.set_setting, "download_concurrency", str(MAX_WORKERS))
     if not await asyncio.to_thread(queue.get_setting, "upload_concurrency", ""):
         configured_uploads = max(1, min(MAX_UPLOAD_WORKERS, int(os.getenv("TMJDLC_UPLOAD_CONCURRENCY", str(MAX_UPLOAD_WORKERS)))))
@@ -2874,7 +3001,7 @@ app.bot = application.bot
 application.add_handler(MessageHandler(filters.ALL, lambda update, context: _dispatch_message(log_update, update, context)), group=-1)
 command_routes = [
     ("start", start_cmd), ("help", help_cmd), ("panel", panel_cmd),
-    ("storage", storage_cmd), ("processes", processes_cmd),
+    ("storage", storage_cmd), ("system", system_cmd), ("processes", processes_cmd),
     (["channels", "catalogue"], channels_cmd), ("commands", commands_cmd),
     ("batch", batch_cmd), ("settings", settings_cmd), ("queue", queue_cmd),
     ("addkey", addkey_cmd), ("keys", keys_cmd), ("delkey", delkey_cmd),

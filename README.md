@@ -13,7 +13,7 @@ A Python-based Javtiful downloader with a Telegram control bot and **FileNext-on
 - Telegram messages are used for bot commands, controls, and progress notifications only.
 - No Telegram video uploads, no Telegram fallback, no GoFile, and no video splitting.
 - Small files use FileNext's single-request endpoint; large files use its resumable chunked-upload API (up to the documented 5 TB per file).
-- Live queue, worker, process, and storage status.
+- Live queue, worker, process, system RAM, and storage status.
 
 ## Run
 
@@ -48,7 +48,7 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 | `/queue`, `/cancel`, `/retry` | Admins | Manage jobs |
 | `/settings`, `/panel` | Admins | Configure workers and view status |
 | `/addkey`, `/keys`, `/delkey` | Admins | Manage server FileNext key slots |
-| `/processes`, `/storage` | Admins | View runtime status and storage |
+| `/processes`, `/storage`, `/system` | Admins | View runtime, RAM, CPU, and storage details |
 | `/earnings` | Admins | View developer earnings |
 
 ## Telegram delivery
@@ -70,9 +70,10 @@ The database path defaults to `/content/tmjdlc.sqlite3` and can be changed with 
 
 ## Runtime settings
 
-- Global task limit: automatically detected from available RAM and free disk, capped at 4 concurrent jobs.
+- Global task limit: automatically detected from available RAM and free disk, capped at 40 concurrent jobs.
+- Protected free-storage reserve: 5 GiB by default; admins can raise it to 8, 10, or 15 GiB from Settings → Storage reserve.
 - RAM safety budget: reserve 2 GiB for the runtime and 2 GiB per active job.
-- Disk safety budget: reserve `TMJDLC_MIN_FREE_DISK_GB` (default 3 GiB) plus up to 2 GiB per active job.
+- Disk safety budget: reserve at least 5 GiB (configurable upward in Settings) plus up to 2 GiB per active job.
 - Capacity is recalculated every 15 seconds and also checked before accepting each request.
 - FileNext upload workers: 1–4, independently configurable.
 - Automatic local cleanup: `TMJDLC_AUTO_CLEAN` (default true).
