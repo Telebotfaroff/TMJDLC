@@ -1987,39 +1987,19 @@ async def notify_gofile_folder(folder: dict, reason: str = "completed") -> None:
 
 
 async def destination_cmd(client, message, *, edit=False):
-    mode = str(await asyncio.to_thread(
-        queue.get_setting, "upload_destination", "telegram"
-    ) or "telegram").lower()
-    if mode not in {"telegram", "gofile", "both"}:
-        mode = "telegram"
-    folder_url, folder_code, folder_number, folder_count = await asyncio.gather(
-        asyncio.to_thread(queue.get_setting, "gofile_folder_url", ""),
-        asyncio.to_thread(queue.get_setting, "gofile_folder_code", ""),
-        asyncio.to_thread(queue.get_setting, "gofile_folder_number", "1"),
-        asyncio.to_thread(queue.get_setting, "gofile_folder_count", "0"),
-    )
-    folder_label = (
-        f'<a href="{html.escape(folder_url, quote=True)}">Open current public folder</a>'
-        if folder_url else ("Created; link unavailable" if folder_code else "Not initialized yet")
-    )
-    video_channel = await asyncio.to_thread(queue.get_setting, "upload_channel", "Not set")
+    from tmjdlc.filenext import list_api_keys
+    keys = await asyncio.to_thread(list_api_keys, queue)
     body = (
-        "☁️ <b>Upload Destination</b>\n\n"
-        f"Delivery mode: <b>{html.escape(mode.upper())}</b>\n"
-        f"🎞 Telegram video channel: <code>{html.escape(str(video_channel))}</code>\n"
-        "Choose where completed downloads should be delivered. Use the channel button below to change the Telegram upload channel.\n\n"
-        f"Current GoFile folder: {folder_label}\n"
-        f"Batch: <b>#{html.escape(str(folder_number))}</b> · Videos: <b>{int(folder_count or 0)}/20</b>\n"
-        "Each public folder holds up to 20 videos. Completed folder links are sent to admins."
+        "☁️ <b>FileNext delivery</b>\n\n"
+        "FileNext is the only video destination. Telegram is used only for bot commands and status messages.\n"
+        f"🔑 Configured API keys: <b>{len(keys)}</b>\n\n"
+        "Manage keys with:\n"
+        "<code>/addkey fn_live_...</code> — add a key\n"
+        "<code>/keys</code> — view configured key slots\n"
+        "<code>/delkey 1</code> — remove a key by slot\n\n"
+        "Files larger than 2 GiB are rejected without splitting."
     )
     markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🎞 Set Telegram upload channel", callback_data="settings:video")],
-        [InlineKeyboardButton("📨 Telegram" + (" ✓" if mode == "telegram" else ""),
-                              callback_data="settings:destination:telegram")],
-        [InlineKeyboardButton("☁️ GoFile" + (" ✓" if mode == "gofile" else ""),
-                              callback_data="settings:destination:gofile")],
-        [InlineKeyboardButton("📨 + ☁️ Both" + (" ✓" if mode == "both" else ""),
-                              callback_data="settings:destination:both")],
         [InlineKeyboardButton("⚙️ Settings", callback_data="home:settings"),
          InlineKeyboardButton("🏠 Home", callback_data="home:show")],
     ])
@@ -2029,93 +2009,71 @@ async def destination_cmd(client, message, *, edit=False):
 
 
 async def settings_cmd(client, message, check_access=True, *, edit=False, section="home"):
-    """Render the premium settings hub and its inline subpages."""
+    """Render worker, FileNext and queue settings."""
     if check_access and await deny(message):
         return
-    video, upload_concurrency, upload_destination, upload_backlog, background_download = await asyncio.gather(
-        asyncio.to_thread(queue.get_setting, "upload_channel", "Not set"),
-        asyncio.to_thread(queue.get_setting, "upload_concurrency", "1"),
-        asyncio.to_thread(queue.get_setting, "upload_destination", "telegram"),
+    from tmjdlc.filenext import list_api_keys
+    upload_concurrency, upload_backlog, background_download = await asyncio.gather(
+        asyncio.to_thread(queue.get_setting, "upload_concurrency", str(MAX_UPLOAD_WORKERS)),
         asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)),
         asyncio.to_thread(queue.get_setting, "background_download", "true"),
     )
     upload_concurrency = max(1, min(MAX_UPLOAD_WORKERS, int(upload_concurrency or MAX_UPLOAD_WORKERS)))
     upload_backlog = max(0, min(2, int(upload_backlog or 0)))
     background_download = str(background_download).lower() in {"1", "true", "yes", "on"}
-    secondary_status = "Connected" if _secondary_upload_client and _secondary_upload_client.is_connected else ("Configured · offline" if SECONDARY_CONFIGURED else "Not configured")
+    key_count = len(await asyncio.to_thread(list_api_keys, queue))
 
     if section == "workers":
         body = (
-            "⚙️ <b>WORKERS & PERFORMANCE</b>\n"
-            "<i>Adjust throughput while TMJDLC is running.</i>\n\n"
+            "⚙️ <b>WORKERS & PERFORMANCE</b>\n\n"
             f"⬇️ Download workers   <b>{parallel} / {MAX_WORKERS}</b>\n"
-            f"⬆️ Upload workers       <b>{upload_concurrency} / {MAX_UPLOAD_WORKERS}</b>\n"
+            f"☁️ FileNext workers      <b>{upload_concurrency} / {MAX_UPLOAD_WORKERS}</b>\n"
             f"📦 Ready buffer              <b>{upload_backlog} per worker</b>\n"
-            f"🚀 Background pre-download  <b>{'ON' if background_download else 'OFF'}</b>\n\n"
-            "<i>More workers can increase parallel throughput, depending on available network and storage.</i>"
+            f"🚀 Background pre-download  <b>{'ON' if background_download else 'OFF'}</b>"
         )
         rows = [
             [InlineKeyboardButton("− Download", callback_data="settings:workers:down"),
              InlineKeyboardButton(f"Downloads · {parallel}/4", callback_data="settings:workers:show"),
              InlineKeyboardButton("+ Download", callback_data="settings:workers:up")],
-            [InlineKeyboardButton(f"{n} uploads" + ("  ✓" if upload_concurrency == n else ""), callback_data=f"settings:uploads:{n}") for n in (1, 2)],
-            [InlineKeyboardButton(f"{n} uploads" + ("  ✓" if upload_concurrency == n else ""), callback_data=f"settings:uploads:{n}") for n in (3, 4)],
-            [InlineKeyboardButton(f"Buffer {n}" + ("  ✓" if upload_backlog == n else ""), callback_data=f"settings:backlog:{n}") for n in (0, 1, 2)],
-            [InlineKeyboardButton("Background pre-download  ·  " + ("ON" if background_download else "OFF"), callback_data="settings:background_download:toggle")],
+            [InlineKeyboardButton(f"{n} upload workers" + (" ✓" if upload_concurrency == n else ""),
+                                  callback_data=f"settings:uploads:{n}") for n in (1, 2)],
+            [InlineKeyboardButton(f"{n} upload workers" + (" ✓" if upload_concurrency == n else ""),
+                                  callback_data=f"settings:uploads:{n}") for n in (3, 4)],
+            [InlineKeyboardButton(f"Buffer {n}" + (" ✓" if upload_backlog == n else ""),
+                                  callback_data=f"settings:backlog:{n}") for n in (0, 1, 2)],
+            [InlineKeyboardButton("Background pre-download · " + ("ON" if background_download else "OFF"),
+                                  callback_data="settings:background_download:toggle")],
         ]
     elif section == "destination":
         body = (
-            "🎯 <b>UPLOAD DESTINATION</b>\n"
-            "<i>Choose where finished videos are delivered.</i>\n\n"
-            f"📺 Telegram channel\n<code>{html.escape(str(video or 'Not set'))}</code>\n\n"
-            f"Current delivery mode  ·  <b>{html.escape(str(upload_destination).upper())}</b>"
+            "☁️ <b>FILENEXT DELIVERY</b>\n\n"
+            "FileNext is the only video upload destination. No Telegram video upload, fallback, or splitting is used.\n\n"
+            f"🔑 API keys configured: <b>{key_count}</b>\n"
+            "Use /addkey, /keys and /delkey to manage keys."
         )
-        rows = [
-            [InlineKeyboardButton("Set / change Telegram channel", callback_data="settings:video")],
-            [InlineKeyboardButton("Telegram" + ("  ✓" if upload_destination == "telegram" else ""), callback_data="settings:destination:telegram")],
-            [InlineKeyboardButton("GoFile" + ("  ✓" if upload_destination == "gofile" else ""), callback_data="settings:destination:gofile")],
-            [InlineKeyboardButton("Telegram + GoFile" + ("  ✓" if upload_destination == "both" else ""), callback_data="settings:destination:both")],
-        ]
+        rows = [[InlineKeyboardButton("‹ Settings", callback_data="settings:section:home")]]
     elif section == "queue":
         body = (
             "📋 <b>QUEUE MANAGEMENT</b>\n"
-            "<i>Monitor jobs, cancel individual or queued tasks, retry failures, or clear finished history.</i>\n\n"
-            "Downloads and uploads continue automatically while the bot is running."
+            "Monitor jobs, cancel tasks, retry failures, or clear completed history."
         )
-        rows = [
-            [InlineKeyboardButton("Open queue manager", callback_data="home:queue")],
-        ]
-    elif section == "account":
-        body = (
-            "🤖 <b>TELEGRAM UPLOAD ACCOUNTS</b>\n"
-            "<i>Upload-only accounts. The primary bot remains the control panel.</i>\n\n"
-            f"Secondary uploader  ·  <b>{html.escape(secondary_status)}</b>\n\n"
-            "Credentials are stored in your private GitHub Database repository and are never shown here."
-        )
-        rows = [[InlineKeyboardButton("Manage secondary uploader", callback_data="settings:secondary:menu")]]
+        rows = [[InlineKeyboardButton("Open queue manager", callback_data="home:queue")]]
     else:
         body = (
             "⚙️ <b>SETTINGS</b>  <i>Configuration center</i>\n\n"
-            "Choose a section. Every page opens here, so you can return without filling your chat with messages.\n\n"
-            f"⚡ Workers       ·  <b>{parallel} download / {upload_concurrency} upload</b>\n"
-            f"🎯 Destination ·  <b>{html.escape(str(upload_destination).upper())}</b>\n"
-            "📋 Queue           ·  <b>Automatic</b>\n"
-            f"🤖 Secondary    ·  <b>{html.escape(secondary_status)}</b>"
+            f"⚡ Workers · <b>{parallel} download / {upload_concurrency} FileNext upload</b>\n"
+            f"☁️ FileNext keys · <b>{key_count} configured</b>\n"
+            "📋 Queue · <b>Automatic</b>"
         )
         rows = [
             [InlineKeyboardButton("⚡ Workers & performance", callback_data="settings:section:workers")],
-            [InlineKeyboardButton("🎯 Upload destination", callback_data="settings:section:destination")],
+            [InlineKeyboardButton("☁️ FileNext delivery & API keys", callback_data="settings:section:destination")],
             [InlineKeyboardButton("📋 Queue management", callback_data="settings:section:queue")],
-            [InlineKeyboardButton("🤖 Telegram accounts", callback_data="settings:section:account")],
-            [InlineKeyboardButton("📋 Queue manager", callback_data="home:queue"),
-             InlineKeyboardButton("💽 Storage", callback_data="home:storage")],
+            [InlineKeyboardButton("⌂ Dashboard", callback_data="home:show")],
         ]
-
     if section != "home":
         rows.append([InlineKeyboardButton("‹ Settings", callback_data="settings:section:home"),
                      InlineKeyboardButton("⌂ Dashboard", callback_data="home:show")])
-    else:
-        rows.append([InlineKeyboardButton("⌂ Dashboard", callback_data="home:show")])
     markup = InlineKeyboardMarkup(rows)
     if edit:
         try:
@@ -2125,6 +2083,7 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
                 return message
             raise
     return await message.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
 
 async def set_channel(message, key):
     if await deny(message): return
