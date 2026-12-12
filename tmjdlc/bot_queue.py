@@ -87,7 +87,7 @@ class _SQLiteSession:
 
 
 class JobQueue:
-    """SQLite queue with GitHub snapshots; one active Colab runtime is supported."""
+    """Local SQLite queue; one active runtime is supported."""
 
     def __init__(
         self,
