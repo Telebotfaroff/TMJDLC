@@ -210,6 +210,8 @@ def test_each_user_has_only_one_active_download_and_fifo_queue(tmp_path):
     assert blocked_second is None
 
     assert queue.set_status(first["id"], "worker-1", "ready") is True
+    # Move the ready item into the independent upload pool to free the ready buffer.
+    assert queue.claim_upload("upload-1", 60) is not None
     next_for_user = queue.claim("worker-3", 60, max_downloading=3, background_download=True)
     assert next_for_user is not None
     assert next_for_user["id"] == second["id"]
