@@ -129,8 +129,10 @@ class BotAPIClient:
     async def send_message(self, *args, **kwargs):
         return await self.bot.send_message(*args, **kwargs)
 
-    async def edit_message_text(self, *args, **kwargs):
-        return await self.bot.edit_message_text(*args, **kwargs)
+    async def edit_message_text(self, chat_id, message_id, text, **kwargs):
+        return await self.bot.edit_message_text(
+            text=text, chat_id=chat_id, message_id=message_id, **kwargs
+        )
 
     async def get_me(self):
         return await self.bot.get_me()
