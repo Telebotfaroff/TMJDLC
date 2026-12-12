@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 import requests
+import aiohttp
 from requests_toolbelt.multipart.encoder import MultipartEncoder, MultipartEncoderMonitor
 
 log = logging.getLogger("tmjdlc.filenext")
@@ -288,5 +289,252 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
                 continue
             raise
         except requests.RequestException as exc:
+            raise FileNextError(f"FileNext connection failed: {exc}") from exc
+    raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
+
+
+async def upload_file_async(queue, path: str | Path, *,
+                            on_progress: Callable[[int, int], None] | None = None,
+                            state_key: str | None = None,
+                            chunk_workers: int | None = None) -> dict:
+    """Upload through one reusable aiohttp session and bounded concurrent part workers.
+
+    SQLite key rotation and resumable upload state remain compatible with existing
+    installations. The API base intentionally remains videonext.in.
+    """
+    file_path = Path(path)
+    if not file_path.is_file() or file_path.stat().st_size <= 0:
+        raise FileNextError(f"Upload file is missing or empty: {file_path.name}", retryable=False)
+    size, name = file_path.stat().st_size, file_path.name
+    if not name or "/" in name or "\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise FileNextError("Invalid upload filename.", retryable=False)
+    if state_key is None:
+        identity = str(file_path.resolve()).encode("utf-8")
+        state_key = "filenext_upload_state_" + hashlib.sha256(identity).hexdigest()
+
+    workers = max(1, min(8, int(chunk_workers or PART_UPLOAD_WORKERS)))
+    timeout = aiohttp.ClientTimeout(total=900, connect=30, sock_connect=30, sock_read=600)
+    connector = aiohttp.TCPConnector(limit=workers + 4, limit_per_host=workers + 4,
+                                     ttl_dns_cache=300, enable_cleanup_closed=True)
+
+    with _upload_lock:
+        keys = list_api_keys(queue)
+        if not keys:
+            raise FileNextError(
+                "No FileNext API key is configured. Ask an admin to add one with /addkey.",
+                retryable=False,
+            )
+        try:
+            cursor = int(queue.get_setting("filenext_key_cursor", "0") or 0) % len(keys)
+        except (TypeError, ValueError):
+            cursor = 0
+        ordered = keys[cursor:] + keys[:cursor]
+        queue.set_setting("filenext_key_cursor", str((cursor + 1) % len(keys)))
+
+    async def response_json(response, action: str) -> dict:
+        try:
+            payload = await response.json(content_type=None)
+        except Exception:
+            payload = {"error": (await response.text())[:500]}
+        if not isinstance(payload, dict):
+            payload = {}
+        if not 200 <= response.status < 300:
+            message = str(payload.get("error") or payload.get("message")
+                          or f"HTTP {response.status}")
+            raise FileNextError(
+                f"FileNext {action} failed ({response.status}): {message}",
+                status=response.status,
+            )
+        return payload
+
+    async def api_request(session, method: str, endpoint: str, key: str,
+                          *, payload: dict | None = None, action: str = "request") -> dict:
+        async with session.request(
+            method, f"{API_BASE}{endpoint}",
+            headers={"Authorization": f"Bearer {key}"},
+            json=payload, timeout=timeout,
+        ) as response:
+            return await response_json(response, action)
+
+    def read_part(number: int, part_size: int) -> tuple[bytes, int]:
+        offset = (number - 1) * part_size
+        expected = min(part_size, size - offset)
+        with file_path.open("rb") as handle:
+            handle.seek(offset)
+            chunk = handle.read(expected)
+        if len(chunk) != expected:
+            raise FileNextError(
+                f"Local file changed while reading upload part {number}.",
+                retryable=False,
+            )
+        return chunk, expected
+
+    last_error = None
+    for key in ordered:
+        try:
+            async with aiohttp.ClientSession(
+                timeout=timeout, connector=connector, connector_owner=False
+            ) as session:
+                mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+                if size <= ONE_REQUEST_MAX:
+                    form = aiohttp.FormData()
+                    form.add_field("name", name)
+                    with file_path.open("rb") as handle:
+                        form.add_field("file", handle, filename=name, content_type=mime)
+                        if on_progress:
+                            on_progress(0, size)
+                        async with session.post(
+                            f"{API_BASE}/upload", data=form,
+                            headers={"Authorization": f"Bearer {key}"}, timeout=timeout,
+                        ) as response:
+                            payload = await response_json(response, "upload")
+                    result = _result(payload, name, size)
+                    if on_progress:
+                        on_progress(size, size)
+                    return result
+
+                saved = {}
+                try:
+                    saved = json.loads(queue.get_setting(state_key, "{}") or "{}")
+                except (TypeError, ValueError):
+                    saved = {}
+                upload_id = (
+                    str(saved.get("upload_id") or "")
+                    if saved.get("size") == size and saved.get("name") == name else ""
+                )
+                if upload_id:
+                    try:
+                        up = await api_request(
+                            session, "GET", f"/uploads/{upload_id}", key,
+                            action="resume status",
+                        )
+                    except FileNextError as exc:
+                        if exc.status != 404:
+                            raise
+                        upload_id = ""
+                if not upload_id:
+                    started = await api_request(
+                        session, "POST", "/uploads", key,
+                        payload={"name": name, "size": size, "mime": mime},
+                        action="chunked upload start",
+                    )
+                    upload_id = str(started.get("upload_id") or "")
+                    if not upload_id:
+                        raise FileNextError("FileNext did not return an upload_id.")
+                    up = started
+                    queue.set_setting(
+                        state_key,
+                        json.dumps({"upload_id": upload_id, "size": size, "name": name}),
+                    )
+
+                part_size = int(up.get("part_size") or 0)
+                part_count = int(up.get("part_count") or 0)
+                if part_size <= 0 or part_count <= 0 or part_count > 500000:
+                    raise FileNextError(
+                        "FileNext returned invalid chunk dimensions.", retryable=False
+                    )
+                stored = {
+                    int(part["part_number"])
+                    for part in (up.get("uploaded_parts") or [])
+                    if isinstance(part, dict) and part.get("part_number")
+                }
+                urls = {
+                    int(part["part_number"]): str(part["url"])
+                    for part in (up.get("parts") or [])
+                    if isinstance(part, dict) and part.get("part_number") and part.get("url")
+                }
+                progress_lock = asyncio.Lock()
+                url_lock = asyncio.Lock()
+                completed_bytes = sum(
+                    min(part_size, max(0, size - (number - 1) * part_size))
+                    for number in stored
+                )
+                if on_progress:
+                    on_progress(min(completed_bytes, size), size)
+
+                async def signed_url(number: int) -> str:
+                    async with url_lock:
+                        if number not in urls:
+                            response = await api_request(
+                                session, "POST", f"/uploads/{upload_id}/parts", key,
+                                payload={"part_numbers": [number]},
+                                action="part URL request",
+                            )
+                            for item in response.get("parts") or []:
+                                if isinstance(item, dict) and item.get("part_number") and item.get("url"):
+                                    urls[int(item["part_number"])] = str(item["url"])
+                        if number not in urls:
+                            raise FileNextError(
+                                f"FileNext did not return a signed URL for part {number}."
+                            )
+                        return urls[number]
+
+                pending = [number for number in range(1, part_count + 1)
+                           if number not in stored]
+                semaphore = asyncio.Semaphore(workers)
+
+                async def upload_part(number: int) -> int:
+                    nonlocal completed_bytes
+                    async with semaphore:
+                        chunk, expected = await asyncio.to_thread(read_part, number, part_size)
+                        last = None
+                        for attempt in range(MAX_PART_ATTEMPTS):
+                            try:
+                                target = await signed_url(number)
+                                async with session.put(
+                                    target, data=chunk,
+                                    headers={"Content-Length": str(expected)},
+                                    timeout=aiohttp.ClientTimeout(
+                                        total=600, connect=30, sock_read=600
+                                    ),
+                                ) as response:
+                                    if not 200 <= response.status < 300:
+                                        retry_after = response.headers.get("Retry-After")
+                                        try:
+                                            delay = min(60.0, max(0.0, float(retry_after or 0)))
+                                        except (TypeError, ValueError):
+                                            delay = 0.0
+                                        raise FileNextError(
+                                            f"FileNext part {number} failed (HTTP {response.status}).",
+                                            status=response.status,
+                                        )
+                                    await response.read()
+                                async with progress_lock:
+                                    completed_bytes += expected
+                                    current = min(completed_bytes, size)
+                                if on_progress:
+                                    on_progress(current, size)
+                                return expected
+                            except (aiohttp.ClientError, asyncio.TimeoutError, FileNextError) as exc:
+                                last = exc
+                                urls.pop(number, None)
+                                if attempt + 1 >= MAX_PART_ATTEMPTS:
+                                    break
+                                if isinstance(exc, FileNextError) and exc.status in (400, 401):
+                                    raise
+                                await asyncio.sleep(
+                                    max(delay if isinstance(exc, FileNextError) else 0.0,
+                                        min(30.0, 2 ** attempt))
+                                )
+                        raise FileNextError(
+                            f"FileNext part {number} failed after retries: {last}"
+                        ) from last
+
+                # Each part is independent; gather starts up to eight transfers and
+                # the shared connector reuses keep-alive connections across them.
+                await asyncio.gather(*(upload_part(number) for number in pending))
+                completed = await api_request(
+                    session, "POST", f"/uploads/{upload_id}/complete", key,
+                    action="chunked upload completion",
+                )
+                result = _result(completed, name, size)
+                queue.set_setting(state_key, "")
+                return result
+        except FileNextError as exc:
+            last_error = exc
+            if exc.status in (401, 403):
+                continue
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise FileNextError(f"FileNext connection failed: {exc}") from exc
     raise last_error or FileNextError("All configured FileNext keys were rejected.", retryable=False)
