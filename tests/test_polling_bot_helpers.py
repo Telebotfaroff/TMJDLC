@@ -59,3 +59,56 @@ def test_completion_post_caption_format():
     assert "Sample JAV title" in caption
     assert "1.0 KiB" in caption
     assert f'href="{link}"' in caption
+
+
+
+def test_status_edit_retries_transient_telegram_network_error(monkeypatch):
+    from telegram.error import NetworkError
+
+    calls = []
+
+    async def flaky_edit(*args, **kwargs):
+        calls.append((args, kwargs))
+        if len(calls) == 1:
+            raise NetworkError("connection dropped")
+        return "edited"
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(polling_bot, "_raw_app_edit_message_text", flaky_edit)
+    monkeypatch.setattr(polling_bot, "_telegram_send_lock", asyncio.Lock())
+    monkeypatch.setattr(polling_bot, "_telegram_send_blocked_until", 0.0)
+    monkeypatch.setattr(polling_bot, "_telegram_send_last_at", 0.0)
+    monkeypatch.setattr(polling_bot, "TELEGRAM_SEND_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(polling_bot.asyncio, "sleep", no_wait)
+
+    result = asyncio.run(polling_bot.edit_telegram_message(123, 456, "progress"))
+
+    assert result == "edited"
+    assert len(calls) == 2
+
+
+def test_status_edit_gives_up_without_raising_after_repeated_network_errors(monkeypatch):
+    from telegram.error import NetworkError
+
+    calls = []
+
+    async def failing_edit(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise NetworkError("connection dropped")
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(polling_bot, "_raw_app_edit_message_text", failing_edit)
+    monkeypatch.setattr(polling_bot, "_telegram_send_lock", asyncio.Lock())
+    monkeypatch.setattr(polling_bot, "_telegram_send_blocked_until", 0.0)
+    monkeypatch.setattr(polling_bot, "_telegram_send_last_at", 0.0)
+    monkeypatch.setattr(polling_bot, "TELEGRAM_SEND_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(polling_bot.asyncio, "sleep", no_wait)
+
+    result = asyncio.run(polling_bot.edit_telegram_message(123, 456, "progress"))
+
+    assert result is None
+    assert len(calls) == 3

@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 from dotenv import load_dotenv
 from telegram import BotCommand, InlineKeyboardButton, InputMediaPhoto
 from telegram.constants import ParseMode
-from telegram.error import RetryAfter
+from telegram.error import NetworkError, RetryAfter
 from telegram.ext import (
     ApplicationBuilder, CallbackQueryHandler, CommandHandler, MessageHandler,
     filters,
@@ -201,7 +201,7 @@ async def send_telegram_message(*args, **kwargs):
             raise
 
 async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwargs):
-    """Rate-limit status edits through the same global Telegram notification gate."""
+    """Rate-limit and retry idempotent status edits after transient network failures."""
     global _telegram_send_last_at
     async with _telegram_send_lock:
         now = time.monotonic()
@@ -212,18 +212,36 @@ async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwar
             await asyncio.sleep(delay)
         if time.monotonic() < _telegram_send_blocked_until:
             return None
-        try:
-            result = await _raw_app_edit_message_text(
-                int(chat_id), int(message_id), str(text), **kwargs
-            )
-            _telegram_send_last_at = time.monotonic()
-            return result
-        except RetryAfter as exc:
-            _defer_telegram_notifications(exc, "edit")
-            return None
-        except Exception:
-            _telegram_send_last_at = time.monotonic()
-            raise
+
+        for attempt in range(3):
+            try:
+                result = await _raw_app_edit_message_text(
+                    int(chat_id), int(message_id), str(text), **kwargs
+                )
+                _telegram_send_last_at = time.monotonic()
+                return result
+            except RetryAfter as exc:
+                _defer_telegram_notifications(exc, "edit")
+                return None
+            except NetworkError as exc:
+                _telegram_send_last_at = time.monotonic()
+                if attempt == 2:
+                    log.warning(
+                        "Telegram status edit failed after %s attempts; "
+                        "media workers will continue | chat_id=%s message_id=%s: %s",
+                        attempt + 1, chat_id, message_id, exc,
+                    )
+                    return None
+                wait_seconds = 2 ** attempt
+                log.warning(
+                    "Temporary Telegram network error during status edit; "
+                    "retrying in %ss (attempt %s/3) | chat_id=%s message_id=%s: %s",
+                    wait_seconds, attempt + 1, chat_id, message_id, exc,
+                )
+                await asyncio.sleep(wait_seconds)
+            except Exception:
+                _telegram_send_last_at = time.monotonic()
+                raise
 
 
 # Route background bot-client sends and edits through the shared notification gate.
@@ -3017,7 +3035,37 @@ async def _dispatch_callback(update, context):
         await callback_handler(context.bot, update.callback_query)
 
 
-application = ApplicationBuilder().token(TOKEN).post_init(on_start).post_stop(on_stop).build()
+async def telegram_application_error_handler(update, context):
+    """Keep transient Bot API polling failures visible without noisy tracebacks."""
+    error = context.error
+    if isinstance(error, (NetworkError, RetryAfter)):
+        log.warning(
+            "Telegram polling/network interruption; polling will retry automatically: %s",
+            error,
+        )
+        return
+    if error is None:
+        log.error("Telegram application reported an unknown error.")
+        return
+    log.error(
+        "Unhandled Telegram application error | update_id=%s",
+        getattr(update, "update_id", None),
+        exc_info=(type(error), error, error.__traceback__),
+    )
+
+
+application = (
+    ApplicationBuilder()
+    .token(TOKEN)
+    .get_updates_connect_timeout(15)
+    .get_updates_read_timeout(30)
+    .get_updates_write_timeout(20)
+    .get_updates_pool_timeout(10)
+    .post_init(on_start)
+    .post_stop(on_stop)
+    .build()
+)
+application.add_error_handler(telegram_application_error_handler)
 app.bot = application.bot
 
 # Log updates first, then route commands and private text through Bot API polling.
@@ -3053,6 +3101,8 @@ def main():
     application.run_polling(
         allowed_updates=["message", "callback_query"],
         drop_pending_updates=False,
+        timeout=20,
+        bootstrap_retries=-1,
         close_loop=True,
     )
 
