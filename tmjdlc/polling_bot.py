@@ -1212,7 +1212,7 @@ async def process_job(job: dict, identity: str):
         log.exception("FileNext job failed id=%s video_id=%s", jid, vid)
         current = await asyncio.to_thread(queue.get, jid)
         if current and current.get("worker_id") == identity:
-            if current.get("cancel_requested):
+            if current.get("cancel_requested"):
                 state = "cancelled"
             elif isinstance(exc, FileNextError) and not exc.retryable:
                 state = "failed"
@@ -1294,19 +1294,6 @@ async def upload_worker_loop(slot: int = 1):
             if job:
                 await process_job(job, identity)
                 continue
-            # When every queued/download/upload state is empty, publish the final
-            # partial GoFile folder and start a fresh public folder for the next run.
-            upload_mode = str(await asyncio.to_thread(
-                queue.get_setting, "upload_destination", "telegram"
-            ) or "telegram").lower()
-            if upload_mode in {"gofile", "both"}:
-                counts = await asyncio.to_thread(queue.counts)
-                unfinished = sum(int(counts.get(key, 0) or 0)
-                                 for key in ("queued", "downloading", "ready", "uploading"))
-                if unfinished == 0:
-                    partial_folder = await asyncio.to_thread(finalize_current_folder, queue)
-                    if partial_folder:
-                        await notify_gofile_folder(partial_folder, "partial")
             upload_ready_event.clear()
             # Recheck after clearing so a ready event cannot be lost between
             # the empty claim and the wait.
