@@ -487,6 +487,13 @@ async def download_job(job: dict, identity: str):
                 raise RuntimeError("Could not persist download stage; worker ownership was lost.")
             await asyncio.to_thread(queue.flush_snapshot)
 
+        if path and path.is_file() and path.stat().st_size > MAX_UPLOAD_FILE_BYTES:
+            reason = "File exceeds the 2 GiB FileNext upload limit; splitting is disabled."
+            await asyncio.to_thread(
+                queue.set_status, jid, identity, "failed", error=reason, lease_seconds=LEASE,
+            )
+            await status_edit(chat_id, message_id, f"❌ <b>JOB FAILED</b> · {html.escape(reason)}")
+            return
         check_stop()
         media_stage = await asyncio.to_thread(queue.stage_done, jid, "media_probe")
         if not media_stage or not all(media_stage.get(k) for k in ("duration", "width", "height")):
@@ -621,6 +628,11 @@ async def process_job(job: dict, identity: str):
             ):
                 raise RuntimeError("Could not persist download stage; worker ownership was lost.")
 
+        if path and path.is_file() and path.stat().st_size > MAX_UPLOAD_FILE_BYTES:
+            raise FileNextError(
+                "File exceeds the 2 GiB FileNext upload limit; splitting is disabled.",
+                retryable=False,
+            )
         check_stop()
         await status_edit(chat_id, message_id,
                           f"✅ Download complete · <code>{html.escape(title)}</code>\n"
