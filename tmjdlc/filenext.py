@@ -95,7 +95,7 @@ def upload_file(queue, path: str | Path, *, on_progress: Callable[[int, int], No
                 f"{API_BASE}/upload",
                 data=monitor,
                 headers={
-                    **monitor.headers,
+                    "Content-Type": encoder.content_type,
                     "Authorization": f"Bearer {key}",
                 },
                 timeout=(30, 600),
