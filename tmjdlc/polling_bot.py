@@ -106,6 +106,7 @@ condition = asyncio.Condition()
 # Four upload workers share one queue and one global in-process transfer cap.
 channel_state: dict[int, dict] = {}
 download_state: set[int] = set()
+filenext_key_input_state: set[int] = set()
 upload_ready_event = asyncio.Event()
 # Per-job progress and completion messages remain enabled during normal processing.
 progress_notifications_enabled = True
@@ -1323,7 +1324,10 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
             f"🔑 API keys configured: <b>{key_count}</b>\n"
             "Use /addkey, /keys and /delkey to manage keys."
         )
-        rows = []
+        rows = [
+            [InlineKeyboardButton("➕ Add / Update API Key", callback_data="settings:key:add")],
+            [InlineKeyboardButton("📋 List API Keys", callback_data="settings:key:list")],
+        ]
     elif section == "queue":
         body = "📋 <b>QUEUE MANAGEMENT</b>\nMonitor jobs, cancel tasks, retry failures, or clear completed history."
         rows = [[InlineKeyboardButton("Open queue manager", callback_data="home:queue")]]
@@ -1372,6 +1376,29 @@ async def text_handler(client, message):
     if await deny(message): return
     text = (message.text or "").strip()
     uid = message.from_user.id
+    if uid in filenext_key_input_state:
+        if text.upper() in {"CANCEL", "/CANCEL"}:
+            filenext_key_input_state.discard(uid)
+            return await message.reply_text("FileNext API key entry cancelled.")
+        from tmjdlc.filenext import add_api_key
+        try:
+            count = await asyncio.to_thread(add_api_key, queue, text)
+        except ValueError as exc:
+            return await message.reply_text(
+                f"{html.escape(str(exc))} Send the key again, or CANCEL.",
+                parse_mode=ParseMode.HTML,
+            )
+        filenext_key_input_state.discard(uid)
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await asyncio.to_thread(queue.flush_snapshot)
+        return await send_telegram_message(
+            message.chat.id,
+            f"✅ FileNext API key saved in SQLite. Configured keys: <b>{count}</b>.",
+            parse_mode=ParseMode.HTML,
+        )
     editing_key = command_edit_state.pop(uid, None)
     if editing_key:
         if text.upper() == "CANCEL":
@@ -1534,6 +1561,16 @@ async def callback_handler(client, callback):
         return await callback.answer("Not authorized.", show_alert=True)
     data = callback.data or ""
     global parallel
+    if data == "settings:key:add":
+        filenext_key_input_state.add(uid)
+        await callback.answer("Send your FileNext API key in chat.")
+        return await callback.message.reply_text(
+            "🔐 Send your FileNext API key in your next message. "
+            "I'll delete that message after saving it. Send CANCEL to stop."
+        )
+    if data == "settings:key:list":
+        await callback.answer()
+        return await keys_cmd(client, callback.message)
     if data.startswith("settings:uploads:"):
         value = int(data.rsplit(":", 1)[-1])
         if value not in {1, 2, 3, 4}:
@@ -1870,17 +1907,23 @@ async def log_update(client, message):
     log.info("Telegram update received | user_id=%s | chat_id=%s | text=%s | admin=%s",
              message.from_user.id if message.from_user else None,
              message.chat.id if message.chat else None,
-             ("[redacted]" if (message.text or "").startswith("/addkey ") else (message.text or "")[:120]),
+             ("[redacted]" if ((message.text or "").startswith("/addkey ")
+                               or (message.from_user and message.from_user.id in filenext_key_input_state))
+              else (message.text or "")[:120]),
              bool(message.from_user and message.from_user.id in ADMINS))
 
 
 async def addkey_cmd(client, message):
     if not message.from_user or message.from_user.id not in ADMINS:
         return await message.reply_text("⛔ Admin only.")
-    from tmjdlc.filenext import add_api_key
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) != 2:
-        return await message.reply_text("Usage: /addkey fn_live_YOUR_API_KEY")
+        filenext_key_input_state.add(message.from_user.id)
+        return await message.reply_text(
+            "🔐 Send your FileNext API key in your next message. "
+            "I'll delete that message after saving it. Send CANCEL to stop."
+        )
+    from tmjdlc.filenext import add_api_key
     try:
         count = await asyncio.to_thread(add_api_key, queue, parts[1].strip())
     except ValueError as exc:
@@ -1889,6 +1932,7 @@ async def addkey_cmd(client, message):
         await message.delete()
     except Exception:
         pass
+    await asyncio.to_thread(queue.flush_snapshot)
     await send_telegram_message(message.chat.id, f"✅ FileNext key saved in SQLite. Configured keys: <b>{count}</b>.", parse_mode=ParseMode.HTML)
 
 
