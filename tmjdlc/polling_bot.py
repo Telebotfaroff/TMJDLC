@@ -2692,7 +2692,7 @@ application.add_handler(CallbackQueryHandler(
     pattern=r"^(home:|settings:|queue:|job:|channel:|batch:cancel:|processes:|catalogue:|menu:|progress:cancel:)",
 ))
 application.add_handler(MessageHandler(
-    (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.DOCUMENT | filters.FORWARDED)
+    (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.FORWARDED)
     & filters.ChatType.PRIVATE & ~filters.COMMAND,
     lambda update, context: _dispatch_message(text_handler, update, context),
 ))
