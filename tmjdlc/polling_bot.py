@@ -596,7 +596,11 @@ async def download_job(job: dict, identity: str):
     except asyncio.CancelledError:
         await asyncio.to_thread(queue.set_status, jid, identity, "cancelled",
                                 error="Cancelled by administrator.", lease_seconds=LEASE)
-        await status_edit(chat_id, message_id, f"🛑 Cancelled {vid}.")
+        await status_edit(
+            chat_id, message_id,
+            "🛑 <b>DOWNLOAD CANCELLED</b>\n"
+            f"🎬 Video: <code>{html.escape(vid)}</code>",
+        )
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:650]}"
         log.exception("Download stage failed id=%s video_id=%s", jid, vid)
@@ -607,10 +611,17 @@ async def download_job(job: dict, identity: str):
             )
             await asyncio.to_thread(queue.set_status, jid, identity, state,
                                     error=error, lease_seconds=LEASE)
-            await status_edit(
-                chat_id, message_id,
-                f"{'⚠️ Requeued' if state == 'queued' else '❌ Failed'} download {vid}: {html.escape(error)}",
-            )
+            if state == "cancelled":
+                await status_edit(
+                    chat_id, message_id,
+                    "🛑 <b>DOWNLOAD CANCELLED</b>\n"
+                    f"🎬 Video: <code>{html.escape(vid)}</code>",
+                )
+            else:
+                await status_edit(
+                    chat_id, message_id,
+                    f"{'⚠️ Requeued' if state == 'queued' else '❌ Failed'} download {vid}: {html.escape(error)}",
+                )
     finally:
         stop.set()
         heartbeat_task.cancel()
@@ -1047,7 +1058,11 @@ async def process_job(job: dict, identity: str):
     except asyncio.CancelledError:
         await asyncio.to_thread(queue.set_status, jid, identity, "cancelled",
                                 error="Cancelled by administrator.", lease_seconds=LEASE)
-        await status_edit(chat_id, message_id, f"🛑 Cancelled {vid}.")
+        await status_edit(
+            chat_id, message_id,
+            "🛑 <b>DOWNLOAD CANCELLED</b>\n"
+            f"🎬 Video: <code>{html.escape(vid)}</code>",
+        )
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:650]}"
         log.exception("FileNext job failed id=%s video_id=%s", jid, vid)
@@ -1061,10 +1076,17 @@ async def process_job(job: dict, identity: str):
                 state = "queued" if int(current["attempts"]) < int(current["max_attempts"]) else "failed"
             await asyncio.to_thread(queue.set_status, jid, identity, state,
                                     error=error, lease_seconds=LEASE)
-            await status_edit(chat_id, message_id,
-                              f"{'🔄 <b>RETRY QUEUED</b>' if state == 'queued' else '❌ <b>JOB FAILED</b>'}\n"
-                              f"🎬 Code: <code>{html.escape(vid)}</code>\n"
-                              f"🧾 {html.escape(error)}")
+            if state == "cancelled":
+                await status_edit(
+                    chat_id, message_id,
+                    "🛑 <b>DOWNLOAD CANCELLED</b>\n"
+                    f"🎬 Video: <code>{html.escape(vid)}</code>",
+                )
+            else:
+                await status_edit(chat_id, message_id,
+                                  f"{'🔄 <b>RETRY QUEUED</b>' if state == 'queued' else '❌ <b>JOB FAILED</b>'}\n"
+                                  f"🎬 Code: <code>{html.escape(vid)}</code>\n"
+                                  f"🧾 {html.escape(error)}")
     finally:
         stop.set()
         heartbeat_task.cancel()
@@ -2696,12 +2718,19 @@ async def callback_handler(client, callback):
             return await callback.answer("This task is no longer cancellable.", show_alert=True)
         await callback.answer(
             "🛑 Task cancelled." if result == "cancelled"
-            else "🛑 Cancellation requested; the active transfer is stopping."
+            else "🛑 Cancellation requested."
         )
         try:
-            await callback.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
+            await callback.message.edit_text(
+                "🛑 <b>DOWNLOAD CANCELLED</b>\n\n"
+                "The task has been stopped or is stopping at its next safe checkpoint.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=None,
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            log.warning("Could not update cancelled task notification | job_id=%s: %s",
+                        job_id, exc)
         return
     global parallel
     if data.startswith("settings:section:"):
