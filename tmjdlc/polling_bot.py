@@ -723,27 +723,39 @@ async def publish_user_channel_post(
     if not isinstance(actresses, list):
         actresses = [str(actresses)]
     genres = metadata.get("genres") if isinstance(metadata.get("genres"), list) else []
-    details = [
+    # Keep the original caption emojis and arrange the metadata as a clean Telegram HTML post.
+    detail_lines = [
         f"🎬 <b>{html.escape(display_title[:220])}</b>",
-        f"🆔 <code>{html.escape(code[:60])}</code>" if code else "",
-        f"👩‍🎤 {html.escape(', '.join(str(x) for x in actresses)[:130])}" if actresses else "",
-        f"📅 {html.escape(str(metadata.get('releaseDate') or metadata.get('date') or '')[:24])}" if (metadata.get("releaseDate") or metadata.get("date")) else "",
-        f"⏱ {html.escape(str(metadata.get('runtime') or '')[:24])}" if metadata.get("runtime") else "",
-        f"🏢 {html.escape(str(metadata.get('studio') or '')[:60])}" if metadata.get("studio") else "",
-        f"🎥 {html.escape(str(metadata.get('director') or '')[:60])}" if metadata.get("director") else "",
-        f"📚 {html.escape(str(metadata.get('series') or '')[:100])}" if metadata.get("series") else "",
-        f"🏷 {html.escape(', '.join(str(x) for x in genres)[:120])}" if genres else "",
-        f"📦 Size: <b>{_fmt_bytes(file_size)}</b>",
         "",
-        f"☁️ <a href=\"{html.escape(share_url, quote=True)}\">Open FileNext link</a>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"🆔 <code>{html.escape(code[:60])}</code>" if code else "",
+        f"👩‍🎤 <b>{html.escape(', '.join(str(x) for x in actresses)[:130])}</b>" if actresses else "",
+        f"📅 <b>Release Date:</b> {html.escape(str(metadata.get('releaseDate') or metadata.get('date') or '')[:24])}" if (metadata.get("releaseDate") or metadata.get("date")) else "",
+        f"⏱ <b>Duration:</b> {html.escape(str(metadata.get('runtime') or '')[:24])}" if metadata.get("runtime") else "",
+        f"🏢 <b>Studio:</b> {html.escape(str(metadata.get('studio') or '')[:60])}" if metadata.get("studio") else "",
+        "",
+        f"🏷 <b>{html.escape(', '.join(str(x) for x in genres)[:220])}</b>" if genres else "",
+        "",
+        f"📦 <b>File Size:</b> {_fmt_bytes(file_size)}",
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        f"☁️ <a href=\"{html.escape(share_url, quote=True)}\"><b>Open FileNext link</b></a>",
     ]
-    caption = "\n".join(line for line in details if line)
+    caption = "\n".join(line for line in detail_lines if line)
     if len(caption) > 1024:
-        caption = (
-            f"🎬 <b>{html.escape(display_title[:160])}</b>\n"
-            f"📦 Size: <b>{_fmt_bytes(file_size)}</b>\n"
-            f"☁️ <a href=\"{html.escape(share_url, quote=True)}\">Open FileNext link</a>"
-        )
+        # Keep the same original emoji set and preserve the title, code, size and link.
+        compact_lines = [
+            f"🎬 <b>{html.escape(display_title[:180])}</b>",
+            f"🆔 <code>{html.escape(code[:60])}</code>" if code else "",
+            f"👩‍🎤 <b>{html.escape(', '.join(str(x) for x in actresses)[:100])}</b>" if actresses else "",
+            f"📅 {html.escape(str(metadata.get('releaseDate') or metadata.get('date') or '')[:20])}" if (metadata.get("releaseDate") or metadata.get("date")) else "",
+            f"⏱ {html.escape(str(metadata.get('runtime') or '')[:20])}" if metadata.get("runtime") else "",
+            f"🏢 {html.escape(str(metadata.get('studio') or '')[:45])}" if metadata.get("studio") else "",
+            f"🏷 {html.escape(', '.join(str(x) for x in genres)[:100])}" if genres else "",
+            f"📦 <b>File Size:</b> {_fmt_bytes(file_size)}",
+            f"☁️ <a href=\"{html.escape(share_url, quote=True)}\"><b>Open FileNext link</b></a>",
+        ]
+        caption = "\n".join(line for line in compact_lines if line)
 
     # Always upload the original catalogue cover as a Telegram photo; never use a video frame.
     cover_url = str(metadata.get("coverUrl") or "").strip()
