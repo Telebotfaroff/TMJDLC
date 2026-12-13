@@ -44,8 +44,8 @@ ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS", "300")))
 # Up to 40 download worker tasks are pre-created; admin setting controls active jobs.
-MAX_WORKERS = 40
-MAX_UPLOAD_WORKERS = 40  # Upload slots follow the same admin-selected global limit.
+MAX_WORKERS = max(1, min(40, int(os.getenv("TMJDLC_MAX_WORKERS", "2"))))
+MAX_UPLOAD_WORKERS = MAX_WORKERS  # Upload slots follow the same admin-selected global limit.
 MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024  # FileNext-only branch: reject files above 2 GiB.
 DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
 POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))

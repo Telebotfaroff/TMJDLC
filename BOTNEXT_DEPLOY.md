@@ -22,6 +22,9 @@ Recommended environment:
 - `TMJDLC_DATA_DIR=./data`
 - `TMJDLC_DB_PATH=./data/tmjdlc.sqlite3`
 - `TMJDLC_WORK_DIR=./data/work`
+- `TMJDLC_MAX_WORKERS=2` (hard cap for each worker pool; increase only after checking resources)
+- `TMJDLC_DOWNLOAD_FRAGMENTS=2`
+- `FILENEXT_PART_WORKERS=2`
 - `TMJDLC_MIN_FREE_DISK_GB=0.5`
 - `TMJDLC_MAX_PENDING_UPLOADS=0`
 
@@ -35,7 +38,7 @@ Javtiful stream resolution uses Playwright Chromium. The install command downloa
 
 ## Small-instance defaults
 
-The Botnext branch starts with one download worker and one upload worker, with zero ready-buffer uploads by default. Admins can increase concurrency after confirming the instance has enough RAM, CPU and disk. The disk reserve defaults to 0.5 GiB and is capped against the host's available disk size so a small instance does not remain permanently paused by the previous 5 GiB minimum.
+The Botnext branch starts with one download worker and one upload worker, with a configurable hard cap of two per pool and zero ready-buffer uploads by default. Set `TMJDLC_MAX_WORKERS` higher only after confirming the instance has enough RAM, CPU and disk. The disk reserve defaults to 0.5 GiB and is capped against the host's available disk size so a small instance does not remain permanently paused by the previous 5 GiB minimum.
 
 ## Launch
 
