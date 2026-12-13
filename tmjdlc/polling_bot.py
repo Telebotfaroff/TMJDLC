@@ -112,6 +112,7 @@ download_state: set[int] = set()
 filenext_key_input_state: set[int] = set()
 user_key_input_state: set[int] = set()
 channel_setup_state: set[int] = set()
+log_channel_setup_state: set[int] = set()
 submission_lock = asyncio.Lock()
 resource_monitor_task: asyncio.Task | None = None
 upload_ready_event = asyncio.Event()
@@ -1239,7 +1240,7 @@ async def help_cmd(client, message):
         "🛠 <b>ADMIN TOOLS</b>\n"
         "<code>/dl</code> · <code>/batch</code> · <code>/queue</code> · <code>/cancel</code> · <code>/retry</code>\n"
         "<code>/settings</code> · <code>/panel</code> · <code>/processes</code> · <code>/storage</code> · <code>/system</code>\n"
-        "<code>/addkey</code> · <code>/keys</code> · <code>/delkey</code> · <code>/earnings</code>"
+        "<code>/addkey</code> · <code>/keys</code> · <code>/delkey</code> · <code>/earnings</code> · <code>/setlogchannel</code>"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -1365,6 +1366,79 @@ async def render_user_channel_settings(client, target, uid: int, *, edit: bool =
                 return target
             raise
     return await target.reply_text(body, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+async def setlogchannel_cmd(client, message):
+    """Connect or disconnect the private activity log channel (admins only)."""
+    if await deny(message):
+        return
+    uid = int(message.from_user.id)
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].strip().lower() in {"off", "none", "disable"}:
+        log_channel_setup_state.discard(uid)
+        await asyncio.to_thread(queue.set_setting, "activity_log_channel_id", "")
+        await asyncio.to_thread(queue.flush_snapshot)
+        return await message.reply_text("✅ Activity log channel disconnected.")
+    log_channel_setup_state.add(uid)
+    return await message.reply_text(
+        "🧾 <b>Connect the activity log channel</b>\n\n"
+        "1. Add this bot to your private Telegram channel as an administrator.\n"
+        "2. Give it permission to post messages.\n"
+        "3. Forward any post from that channel here.\n\n"
+        "I'll verify the channel and save it. Use <code>/setlogchannel off</code> to disconnect it.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def save_forwarded_log_channel(client, message, uid: int) -> bool:
+    """Verify and save a forwarded channel as the activity log destination."""
+    origin = getattr(message, "forward_origin", None)
+    chat = getattr(origin, "chat", None) if origin else None
+    chat = chat or getattr(message, "forward_from_chat", None)
+    if not chat or getattr(chat, "type", None) != "channel":
+        await message.reply_text(
+            "I couldn't detect a channel. Please forward a regular post from your log channel."
+        )
+        return False
+    try:
+        me = await client.get_me()
+        member = await client.get_chat_member(chat.id, me.id)
+        status = str(getattr(member, "status", "")).lower()
+        if status not in {"administrator", "creator"}:
+            await message.reply_text(
+                f"I found <b>{html.escape(chat.title or str(chat.id))}</b>, "
+                "but the bot is not an administrator there. Add it as an admin with Post Messages permission, then forward a post again.",
+                parse_mode=ParseMode.HTML,
+            )
+            return False
+        if getattr(member, "can_post_messages", True) is False:
+            await message.reply_text(
+                "The bot is an administrator, but it cannot post there. Enable <b>Post Messages</b> and forward a post again.",
+                parse_mode=ParseMode.HTML,
+            )
+            return False
+        await asyncio.to_thread(
+            queue.set_setting, "activity_log_channel_id", str(chat.id)
+        )
+        await asyncio.to_thread(queue.flush_snapshot)
+        log_channel_setup_state.discard(uid)
+        await message.reply_text(
+            f"✅ Activity log channel connected: <b>{html.escape(chat.title or str(chat.id))}</b>\n\n"
+            "I'll post new-user and download-request activity there. Video files and completion posts will not be sent to this channel.",
+            parse_mode=ParseMode.HTML,
+        )
+        await post_activity_log(
+            "🟢 <b>ACTIVITY LOG CONNECTED</b>\n"
+            f"Channel: <b>{html.escape(chat.title or str(chat.id))}</b>"
+        )
+        return True
+    except Exception as exc:
+        log.info("Activity log channel verification failed | user_id=%s | error=%s",
+                 uid, type(exc).__name__)
+        await message.reply_text(
+            "I couldn't verify the channel. Make sure the bot is an administrator with Post Messages permission, then forward a channel post again."
+        )
+        return False
 
 
 async def setchannel_cmd(client, message):
@@ -2204,6 +2278,34 @@ async def resource_monitor_loop():
             await asyncio.sleep(15)
 
 
+def activity_user_label(user_id: int, user=None) -> str:
+    """Build a safe Telegram user label for private activity logs."""
+    first = str(getattr(user, "first_name", "") or "").strip()
+    last = str(getattr(user, "last_name", "") or "").strip()
+    name = " ".join(part for part in (first, last) if part) or "Unknown user"
+    username = str(getattr(user, "username", "") or "").strip()
+    label = f'<a href="tg://user?id={int(user_id)}">{html.escape(name)}</a>'
+    if username:
+        label += f" · @{html.escape(username)}"
+    return label
+
+
+async def post_activity_log(body: str) -> None:
+    """Send an activity event to the configured log channel without affecting jobs."""
+    try:
+        channel_id = await asyncio.to_thread(
+            queue.get_setting, "activity_log_channel_id", ""
+        )
+        if not channel_id:
+            return
+        await send_telegram_message(
+            int(channel_id), body, parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    except Exception as exc:
+        log.warning("Could not post activity log: %s", type(exc).__name__)
+
+
 async def prompt_for_user_api_key(message, uid: int) -> bool:
     """Prompt users to connect their own FileNext API key before queuing uploads."""
     from tmjdlc.filenext import get_user_api_key
@@ -2228,7 +2330,7 @@ async def prompt_for_user_api_key(message, uid: int) -> bool:
     return False
 
 
-async def queue_single_url(message, url: str, requested_by: int | None = None):
+async def queue_single_url(message, url: str, requested_by: int | None = None, actor=None):
     global parallel
     match = VIDEO_ID.search(url)
     if not match:
@@ -2285,6 +2387,15 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
                 "I found an existing job for this video, so I didn't add a duplicate.",
                                    parse_mode=ParseMode.HTML)
             return
+        await post_activity_log(
+            "⬇️ <b>USER DOWNLOAD REQUEST</b>\n"
+            f"👤 User: {activity_user_label(uid, actor or message.from_user)}\n"
+            f"🆔 User ID: <code>{uid}</code>\n"
+            f"🎬 Video: <b>{html.escape(display_title)}</b>\n"
+            f"🔖 Video ID: <code>{html.escape(match.group(1))}</code>\n"
+            f"📋 Job ID: <code>{int(job['id'])}</code>\n"
+            f'🔗 <a href="{html.escape(url, quote=True)}">Javtiful source</a>'
+        )
         await status.edit_text(
             status_body,
             parse_mode=ParseMode.HTML,
@@ -2299,6 +2410,8 @@ async def text_handler(client, message):
     if not message.from_user:
         return
     uid = int(message.from_user.id)
+    if uid in log_channel_setup_state:
+        return await save_forwarded_log_channel(client, message, uid)
     if uid in channel_setup_state:
         return await save_forwarded_channel(client, message, uid)
     if uid in user_key_input_state:
@@ -3053,7 +3166,7 @@ async def search_callback(client, callback, uid: int, data: str):
             return await callback.answer("This result has expired. Run /search again.", show_alert=True)
         url = session["results"][index]["url"]
         await callback.answer("Starting FileNext download…")
-        return await queue_single_url(callback.message, url, requested_by=uid)
+        return await queue_single_url(callback.message, url, requested_by=uid, actor=callback.from_user)
     if parts[1] == "move":
         if len(parts) != 4 or parts[3] not in {"next", "prev"} or not session.get("query"):
             return await callback.answer("Search expired. Run /search again.", show_alert=True)
@@ -3155,15 +3268,31 @@ async def retry_cmd(client, message):
 
 
 async def log_update(client, message):
+    user = message.from_user
     log.info("Telegram update received | user_id=%s | chat_id=%s | text=%s | admin=%s",
-             message.from_user.id if message.from_user else None,
+             user.id if user else None,
              message.chat.id if message.chat else None,
              ("[redacted]" if ((message.text or "").startswith("/addkey ")
                                or (message.text or "").startswith("/setkey")
-                               or (message.from_user and message.from_user.id in filenext_key_input_state)
-                               or (message.from_user and message.from_user.id in user_key_input_state))
+                               or (user and user.id in filenext_key_input_state)
+                               or (user and user.id in user_key_input_state))
               else (message.text or "")[:120]),
-             bool(message.from_user and message.from_user.id in ADMINS))
+             bool(user and user.id in ADMINS))
+    # A user's first private interaction is treated as their join event.
+    if user and message.chat and str(getattr(message.chat, "type", "")) == "private":
+        seen_key = f"activity_seen_user:{int(user.id)}"
+        try:
+            seen = await asyncio.to_thread(queue.get_setting, seen_key, "")
+            if not seen:
+                await asyncio.to_thread(queue.set_setting, seen_key, "true")
+                await asyncio.to_thread(queue.flush_snapshot)
+                await post_activity_log(
+                    "🆕 <b>NEW USER JOINED</b>\n"
+                    f"👤 User: {activity_user_label(user.id, user)}\n"
+                    f"🆔 User ID: <code>{int(user.id)}</code>"
+                )
+        except Exception:
+            log.exception("Could not record first interaction for user_id=%s", user.id)
 
 
 async def addkey_cmd(client, message):
@@ -3377,7 +3506,7 @@ command_routes = [
     ("batch", batch_cmd), ("settings", settings_cmd), ("queue", queue_cmd),
     ("addkey", addkey_cmd), ("keys", keys_cmd), ("delkey", delkey_cmd),
     ("dl", dl_cmd), ("search", search_cmd), ("cancel", cancel_cmd), ("retry", retry_cmd),
-    ("setkey", setkey_cmd), ("setchannel", setchannel_cmd), ("samples", samples_cmd), ("earnings", earnings_cmd),
+    ("setkey", setkey_cmd), ("setchannel", setchannel_cmd), ("setlogchannel", setlogchannel_cmd), ("samples", samples_cmd), ("earnings", earnings_cmd),
 ]
 for command, handler in command_routes:
     application.add_handler(CommandHandler(

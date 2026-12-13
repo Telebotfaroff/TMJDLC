@@ -112,3 +112,14 @@ def test_status_edit_gives_up_without_raising_after_repeated_network_errors(monk
 
     assert result is None
     assert len(calls) == 3
+
+def test_activity_user_label_escapes_names_and_includes_username():
+    from types import SimpleNamespace
+
+    label = polling_bot.activity_user_label(
+        12345, SimpleNamespace(first_name="A&B", last_name="User", username="sample_user")
+    )
+
+    assert 'tg://user?id=12345' in label
+    assert "A&amp;B User" in label
+    assert "@sample_user" in label
