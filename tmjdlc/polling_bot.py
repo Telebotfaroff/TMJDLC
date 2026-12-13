@@ -1641,13 +1641,13 @@ def batch_keyboard(uid: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton("📚 All pages" + (" ✓" if selection == "all" else ""), callback_data="channel:select:all"),
         ],
         [
-            InlineKeyboardButton("Latest 5 pages" + (" ✓" if selection == "latest_pages:5" else ""), callback_data="channel:select:latest_pages:5"),
-            InlineKeyboardButton("Latest 10 pages" + (" ✓" if selection == "latest_pages:10" else ""), callback_data="channel:select:latest_pages:10"),
+            InlineKeyboardButton("🆕 Latest 5 pages" + (" ✓" if selection == "latest_pages:5" else ""), callback_data="channel:select:latest_pages:5"),
+            InlineKeyboardButton("🗂 Latest 10 pages" + (" ✓" if selection == "latest_pages:10" else ""), callback_data="channel:select:latest_pages:10"),
         ],
-        [InlineKeyboardButton("✍️ Custom pages", callback_data="channel:custom_pages")],
-        [InlineKeyboardButton(f"⏭ Skip existing: {skip}", callback_data="channel:toggle:skip")],
+        [InlineKeyboardButton("✍️ Choose specific pages", callback_data="channel:custom_pages")],
+        [InlineKeyboardButton(f"⏭ Skip already queued: {skip}", callback_data="channel:toggle:skip")],
         [
-            InlineKeyboardButton("➡️ Continue to video limit", callback_data="channel:next"),
+            InlineKeyboardButton("➡️ Next: video limit", callback_data="channel:next"),
             InlineKeyboardButton("✖ Cancel", callback_data="channel:cancel"),
         ],
     ])
@@ -1665,11 +1665,14 @@ def batch_summary(info, state: dict) -> str:
         "custom": f"Pages {state.get('pages', [])}",
     }.get(selection, selection)
     return (
-        f"📚 <b>{html.escape(info.name)}</b>\n"
-        f"Videos: <b>{info.total_videos}</b> · Pages: <b>{info.total_pages}</b>\n\n"
-        f"Selection: <b>{html.escape(selection_label)}</b>\n"
-        f"Skip existing: <b>{'Yes' if state.get('skip_existing', True) else 'No'}</b>\n\n"
-        "Choose every option below, then press Review & queue."
+        "📚 <b>CHANNEL IMPORT · SETUP</b>\n"
+        "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"🎬 <b>{html.escape(info.name)}</b>\n"
+        f"📦 {info.total_videos} videos  ·  📄 {info.total_pages} pages\n\n"
+        "🧭 <b>1. Choose which pages to scan</b>\n"
+        f"Selected: <b>{html.escape(selection_label)}</b>\n"
+        f"⏭ Skip videos already queued: <b>{'ON' if state.get('skip_existing', True) else 'OFF'}</b>\n\n"
+        "<i>Choose a page range below. You can review the video limit before adding jobs.</i>"
     )
 
 
@@ -1677,7 +1680,7 @@ async def show_batch_menu(message, uid: int):
     state = channel_state[uid]
     try:
         await message.edit_text(
-            "🧭 <b>PHASE 1/2 · SELECT PAGES</b>\n\n" + batch_summary(state["info"], state),
+            "🧭 <b>STEP 1 OF 2 · PAGE SELECTION</b>\n\n" + batch_summary(state["info"], state),
             reply_markup=batch_keyboard(uid),
             parse_mode=ParseMode.HTML,
         )
@@ -1824,17 +1827,17 @@ async def render_queue(target, offset: int = 0, edit: bool = False):
         asyncio.to_thread(queue.list_jobs, 10, offset),
     )
     lines = [
-        "📋 <b>QUEUE MANAGER</b>",
-        "🟢 RUNNING  ·  <i>Job control and history</i>",
+        "📋 <b>QUEUE CONTROL CENTER</b>",
+        "<i>Monitor active work and manage pending jobs.</i>",
+        "<code>━━━━━━━━━━━━━━━━━━━━</code>",
+        f"⬇️ <b>Downloading</b>  {counts.get('downloading', 0)}    ⬆️ <b>Uploading</b>  {counts.get('uploading', 0)}",
+        f"📦 <b>Ready</b>  {counts.get('ready', 0)}    🕒 <b>Waiting</b>  {counts.get('queued', 0)}",
+        f"✅ <b>Completed</b>  {counts.get('completed', 0)}    ❌ <b>Failed</b>  {counts.get('failed', 0)}",
         "",
-        f"⬇️ Downloading <b>{counts.get('downloading', 0)}</b>   ·   ⬆️ Uploading <b>{counts.get('uploading', 0)}</b>",
-        f"📦 Ready <b>{counts.get('ready', 0)}</b>   ·   🕒 Waiting <b>{counts.get('queued', 0)}</b>",
-        f"✅ Completed <b>{counts.get('completed', 0)}</b>   ·   ❌ Failed <b>{counts.get('failed', 0)}</b>",
-        "",
-        "<b>JOBS</b>",
+        "<b>ACTIVE & PENDING JOBS</b>",
     ]
     if not jobs:
-        lines.append("✨ <i>No jobs to display. Add a video URL or start a channel batch.</i>")
+        lines.append("✨ <i>Nothing is waiting right now. Send a video URL or start a channel import to add work.</i>")
     else:
         for job in jobs:
             status = str(job.get("status") or "unknown").upper()
@@ -1850,8 +1853,8 @@ async def render_queue(target, offset: int = 0, edit: bool = False):
             progress = f" · <b>{percent}%</b>" if status in {"DOWNLOADING", "UPLOADING"} else ""
             stage_text = f" · {html.escape(stage)}" if stage else ""
             lines.append(
-                f"{status_icon} <b>#{jid}</b>  <code>{html.escape(code)}</code>\n"
-                f"   <i>{status}{stage_text}{progress}</i>"
+                f"{status_icon} <b>Job #{jid}</b>  ·  <code>{html.escape(code)}</code>\n"
+                f"   <i>{status.title()}{stage_text}{progress}</i>"
             )
     body = "\n".join(lines)[:3900]
     markup = queue_keyboard(jobs, offset)
@@ -2877,7 +2880,13 @@ async def search_cmd(client, message):
         return
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        return await message.reply_text("🔎 Usage: /search KEYWORD\nExample: /search PPPE-465")
+        return await message.reply_text(
+            "🔎 <b>Search the Javtiful catalogue</b>\n\n"
+            "Send a title or video code after the command.\n"
+            "<code>/search PPPE-465</code>\n\n"
+            "Use the buttons on a result to browse or start its FileNext upload.",
+            parse_mode=ParseMode.HTML,
+        )
     query = parts[1].strip()[:120]
     status = await message.reply_text(f"🔎 Searching Javtiful for <b>{html.escape(query)}</b>…", parse_mode=ParseMode.HTML)
     try:
@@ -2886,7 +2895,12 @@ async def search_cmd(client, message):
         await render_search_page(client, status, int(message.from_user.id), query, 1, results, has_next)
     except Exception as exc:
         log.warning("Javtiful search failed | query=%s | %s", query, exc)
-        await status.edit_text(f"Search failed: {html.escape(str(exc)[:300])}")
+        await status.edit_text(
+            "⚠️ <b>Search couldn't be completed.</b>\n\n"
+            "The catalogue may be temporarily unavailable. Please try again shortly.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=None,
+        )
 
 
 search_sessions: dict[int, dict] = {}
@@ -2913,7 +2927,15 @@ async def render_search_result(client, message, uid: int):
         return
     item = results[index]
     title = html.escape(str(item.get("title") or "Untitled result"))
-    caption = f"🎬 <b>{title}</b>\n<code>{index + 1} / {len(results)}</code>"
+    video_code = html.escape(str(item.get("video_id") or "—"))
+    caption = (
+        "🔎 <b>JAVTIFUL SEARCH RESULT</b>\n"
+        "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"🎬 <b>{title}</b>\n"
+        f"🆔 Video ID: <code>{video_code}</code>\n"
+        f"📄 Result <b>{index + 1}</b> of <b>{len(results)}</b>\n\n"
+        "<i>Tap Download to add this video to your FileNext queue.</i>"
+    )
     keyboard = _search_result_keyboard(
         uid, index > 0 or int(session.get("page", 1)) > 1,
         index + 1 < len(results) or bool(session.get("has_next")),
@@ -2983,7 +3005,13 @@ async def search_cmd(client, message):
         return
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        return await message.reply_text("🔎 Usage: /search KEYWORD\nExample: /search PPPE-465")
+        return await message.reply_text(
+            "🔎 <b>Search the Javtiful catalogue</b>\n\n"
+            "Send a title or video code after the command.\n"
+            "<code>/search PPPE-465</code>\n\n"
+            "Use the buttons on a result to browse or start its FileNext upload.",
+            parse_mode=ParseMode.HTML,
+        )
     query = parts[1].strip()[:120]
     status = await message.reply_text(
         f"🔎 Searching Javtiful for <b>{html.escape(query)}</b>…",
@@ -3006,7 +3034,12 @@ async def search_cmd(client, message):
         await render_search_result(client, status, uid)
     except Exception as exc:
         log.warning("Javtiful search failed | query=%s | %s", query, exc)
-        await status.edit_text(f"Search failed: {html.escape(str(exc)[:300])}")
+        await status.edit_text(
+            "⚠️ <b>Search couldn't be completed.</b>\n\n"
+            "The catalogue may be temporarily unavailable. Please try again shortly.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=None,
+        )
 
 
 async def search_callback(client, callback, uid: int, data: str):
