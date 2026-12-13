@@ -47,9 +47,9 @@ BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS
 MAX_WORKERS = max(1, min(40, int(os.getenv("TMJDLC_MAX_WORKERS", "2"))))
 MAX_UPLOAD_WORKERS = MAX_WORKERS  # Upload slots follow the same admin-selected global limit.
 MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024  # FileNext-only branch: reject files above 2 GiB.
-DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "8"))))
+DOWNLOAD_FRAGMENTS = max(1, min(16, int(os.getenv("TMJDLC_DOWNLOAD_FRAGMENTS", "2"))))
 POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))
-MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", "1"))))
+MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", "0"))))
 UPLOAD_QUEUE_POLL_SECONDS = max(1, int(os.getenv("TMJDLC_UPLOAD_QUEUE_POLL_SECONDS", "2")))
 LEASE = max(900, int(os.getenv("TMJDLC_JOB_LEASE_SECONDS", "3600")))
 DATA_DIR = Path(os.getenv("TMJDLC_DATA_DIR", "./data")).expanduser()
@@ -2307,7 +2307,7 @@ def configured_global_task_limit() -> int:
     try:
         value = int(queue.get_setting("global_task_limit", str(DEFAULT_WORKER_LIMIT)))
     except (TypeError, ValueError, OverflowError):
-        value = MAX_WORKERS
+        value = DEFAULT_WORKER_LIMIT
     return max(1, min(MAX_WORKERS, value))
 
 
@@ -3455,7 +3455,7 @@ async def on_start(application):
     if not await asyncio.to_thread(queue.get_setting, "global_task_limit", ""):
         legacy_limit = await asyncio.to_thread(queue.get_setting, "download_concurrency", str(DEFAULT_WORKER_LIMIT))
         try:
-            migrated_limit = max(1, min(MAX_WORKERS, int(legacy_limit or MAX_WORKERS)))
+            migrated_limit = max(1, min(MAX_WORKERS, int(legacy_limit or DEFAULT_WORKER_LIMIT)))
         except (TypeError, ValueError, OverflowError):
             migrated_limit = DEFAULT_WORKER_LIMIT
         await asyncio.to_thread(queue.set_setting, "global_task_limit", str(migrated_limit))

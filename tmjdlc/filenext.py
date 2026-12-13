@@ -23,7 +23,7 @@ API_BASE = "https://videonext.in/api/v1"
 ONE_REQUEST_MAX = 90 * 1024 * 1024
 MAX_PART_URLS = 100
 PART_URL_BATCH = 4
-PART_UPLOAD_WORKERS = max(1, min(8, int(os.getenv('FILENEXT_PART_WORKERS', '8'))))
+PART_UPLOAD_WORKERS = max(1, min(8, int(os.getenv('FILENEXT_PART_WORKERS', '2'))))
 MAX_PART_ATTEMPTS = 5
 _upload_lock = threading.Lock()
 
