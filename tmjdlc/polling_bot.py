@@ -2627,7 +2627,7 @@ async def callback_handler(client, callback):
         parallel = detect_global_task_limit()
         async with condition:
             condition.notify_all()
-        await callback.answer(f"Saved {configured} per pool; current safe capacity is {parallel} per pool.")
+        await callback.answer(f"Saved {configured} workers per pool.")
         return await settings_cmd(client, callback.message, check_access=False, edit=True, section="workers")
     if data == "queue:cancel_queued":
         count = await asyncio.to_thread(queue.cancel_queued)
