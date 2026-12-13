@@ -99,7 +99,8 @@ class JobQueue:
         # store is accepted temporarily for older callers, but deliberately ignored.
         if dsn:
             raise QueueNotConfigured("TMJDLC now uses its local SQLite database; DATABASE_URL is not used.")
-        self.db_path = Path(os.getenv("TMJDLC_DB_PATH", "/content/tmjdlc.sqlite3"))
+        data_dir = Path(os.getenv("TMJDLC_DATA_DIR", "./data")).expanduser()
+        self.db_path = Path(os.getenv("TMJDLC_DB_PATH", str(data_dir / "tmjdlc.sqlite3"))).expanduser()
         self.max_attempts = max(1, max_attempts)
         self._db_lock = threading.RLock()
 

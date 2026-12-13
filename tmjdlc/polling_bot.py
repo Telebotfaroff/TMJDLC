@@ -52,8 +52,10 @@ POLL_SECONDS = max(2, int(os.getenv("TMJDLC_QUEUE_POLL_SECONDS", "4")))
 MAX_PENDING_UPLOADS = max(0, min(2, int(os.getenv("TMJDLC_MAX_PENDING_UPLOADS", "1"))))
 UPLOAD_QUEUE_POLL_SECONDS = max(1, int(os.getenv("TMJDLC_UPLOAD_QUEUE_POLL_SECONDS", "2")))
 LEASE = max(900, int(os.getenv("TMJDLC_JOB_LEASE_SECONDS", "3600")))
-WORK = Path(os.getenv("TMJDLC_WORK_DIR", "/content/tmjdlc-bot"))
-MIN_FREE_DISK_GB = max(5.0, float(os.getenv("TMJDLC_MIN_FREE_DISK_GB", "5")))
+DATA_DIR = Path(os.getenv("TMJDLC_DATA_DIR", "./data")).expanduser()
+WORK = Path(os.getenv("TMJDLC_WORK_DIR", str(DATA_DIR / "work"))).expanduser()
+MIN_FREE_DISK_GB = max(0.25, float(os.getenv("TMJDLC_MIN_FREE_DISK_GB", "0.5")))
+DEFAULT_WORKER_LIMIT = 1
 AUTO_CLEAN = os.getenv("TMJDLC_AUTO_CLEAN", "true").strip().lower() in {"1", "true", "yes", "on"}
 PROGRESS_STEP = max(1, int(os.getenv("TMJDLC_NOTIFY_PROGRESS_STEP", "5")))
 PROGRESS_INTERVAL_SECONDS = max(4.0, float(os.getenv("TMJDLC_NOTIFY_INTERVAL_SECONDS", "5")))
@@ -1751,7 +1753,7 @@ async def system_cmd(client, message):
         f"Total: <b>{disk.total / gib:.2f} GiB</b>\n"
         f"Used: <b>{disk.used / gib:.2f} GiB</b>\n"
         f"Free: <b>{disk.free / gib:.2f} GiB</b>\n"
-        f"Protected reserve: <b>{get_min_free_disk_gb():.0f} GiB</b>\n\n"
+        f"Protected reserve: <b>{get_min_free_disk_gb():.1f} GiB</b>\n\n"
         "<b>CPU & TASKS</b>\n"
         f"Logical CPUs: <b>{os.cpu_count() or 0}</b>\n"
         f"Load average (1/5/15m): <code>{load_text}</code>\n"
@@ -2206,14 +2208,14 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
         reserve = get_min_free_disk_gb()
         body = (
             "💽 <b>STORAGE SAFETY RESERVE</b>\n\n"
-            f"Protected free space: <b>{reserve:.0f} GiB</b>\n"
+            f"Protected free space: <b>{reserve:.1f} GiB</b>\n"
             "New downloads stop when free space approaches this reserve. "
             "The live task cap also budgets up to 2 GiB per active task."
         )
         rows = [[InlineKeyboardButton(
             f"{value} GiB" + (" ✓" if reserve == value else ""),
             callback_data=f"settings:diskreserve:{value}",
-        ) for value in (5, 8, 10, 15)]]
+        ) for value in (0.5, 1, 1.5, 2)]]
     elif section == "destination":
         body = (
             "☁️ <b>FILENEXT DELIVERY</b>\n\n"
@@ -2290,18 +2292,20 @@ def _available_ram_bytes() -> int:
 
 
 def get_min_free_disk_gb() -> float:
-    """Return the configured disk reserve, never allowing it below 5 GiB."""
+    """Respect the configured reserve while adapting it to small hosted disks."""
     try:
         configured = float(queue.get_setting("min_free_disk_gb", str(MIN_FREE_DISK_GB)))
     except (TypeError, ValueError, OverflowError):
         configured = MIN_FREE_DISK_GB
-    return max(5.0, min(1024.0, configured))
+    total_gb = shutil.disk_usage(WORK).total / (1024 ** 3)
+    host_limit = max(0.25, min(2.0, total_gb * 0.25))
+    return max(0.25, min(host_limit, configured))
 
 
 def configured_global_task_limit() -> int:
     """Return the admin-selected per-pool concurrency ceiling."""
     try:
-        value = int(queue.get_setting("global_task_limit", str(MAX_WORKERS)))
+        value = int(queue.get_setting("global_task_limit", str(DEFAULT_WORKER_LIMIT)))
     except (TypeError, ValueError, OverflowError):
         value = MAX_WORKERS
     return max(1, min(MAX_WORKERS, value))
@@ -2756,14 +2760,14 @@ async def callback_handler(client, callback):
             value = float(data.rsplit(":", 1)[-1])
         except ValueError:
             return await callback.answer("Invalid storage reserve.", show_alert=True)
-        if value not in {5.0, 8.0, 10.0, 15.0}:
-            return await callback.answer("Choose 5, 8, 10, or 15 GiB.", show_alert=True)
+        if value not in {0.5, 1.0, 1.5, 2.0}:
+            return await callback.answer("Choose 0.5, 1, 1.5, or 2 GiB.", show_alert=True)
         await asyncio.to_thread(queue.set_setting, "min_free_disk_gb", str(value))
         await asyncio.to_thread(queue.flush_snapshot)
         parallel = detect_global_task_limit()
         async with condition:
             condition.notify_all()
-        await callback.answer(f"Protected free space set to {value:.0f} GiB.")
+        await callback.answer(f"Protected free space set to {value:.1f} GiB.")
         return await settings_cmd(
             client, callback.message, check_access=False, edit=True, section="storage"
         )
@@ -3449,11 +3453,11 @@ async def on_start(application):
         await asyncio.to_thread(queue.set_setting, "min_free_disk_gb", str(MIN_FREE_DISK_GB))
         await asyncio.to_thread(queue.flush_snapshot)
     if not await asyncio.to_thread(queue.get_setting, "global_task_limit", ""):
-        legacy_limit = await asyncio.to_thread(queue.get_setting, "download_concurrency", str(MAX_WORKERS))
+        legacy_limit = await asyncio.to_thread(queue.get_setting, "download_concurrency", str(DEFAULT_WORKER_LIMIT))
         try:
             migrated_limit = max(1, min(MAX_WORKERS, int(legacy_limit or MAX_WORKERS)))
         except (TypeError, ValueError, OverflowError):
-            migrated_limit = MAX_WORKERS
+            migrated_limit = DEFAULT_WORKER_LIMIT
         await asyncio.to_thread(queue.set_setting, "global_task_limit", str(migrated_limit))
         await asyncio.to_thread(queue.flush_snapshot)
     if not await asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", ""):
