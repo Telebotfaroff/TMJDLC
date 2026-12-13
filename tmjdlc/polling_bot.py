@@ -1223,21 +1223,20 @@ async def help_cmd(client, message):
     if await deny(message):
         return
     body = (
-        "🎬 <b>TMJDLC · QUICK HELP</b>\n"
-        "<i>Everything you need to send a video and receive a FileNext link.</i>\n\n"
-        "👤 <b>YOUR ACCOUNT</b>\n"
-        "• <code>/setkey</code> — connect or replace your FileNext API key\n"
-        "• <code>/setchannel</code> — publish completed posts to your channel\n"
-        "• <code>/setchannel off</code> — disconnect your channel\n"
-        "• <code>/samples</code> — turn preview screenshots ON or OFF\n\n"
-        "⬇️ <b>DOWNLOADS</b>\n"
-        "• <code>/search KEYWORD</code> — find a Javtiful video\n"
-        "• <i>Or simply send a Javtiful video URL.</i>\n"
-        "• One active download per user, plus up to <b>5 waiting jobs</b>.\n"
-        "• Your jobs start automatically as capacity becomes available.\n\n"
-        "☁️ <b>DELIVERY</b>\n"
-        "Videos are uploaded to <b>FileNext only</b>. Files above <b>2 GiB</b> are rejected; splitting is disabled.\n\n"
-        "🛠 <b>ADMIN COMMANDS</b>\n"
+        "🎬 <b>TMJDLC · HELP CENTER</b>\n"
+        "<i>Everything you need to find a video and receive its FileNext link.</i>\n\n"
+        "🔑 <b>ACCOUNT SETUP</b>\n"
+        "• <code>/setkey</code> — connect or replace your personal FileNext API key\n"
+        "• <code>/setchannel</code> — manage optional channel publishing\n"
+        "• <code>/setchannel off</code> — send completed links only to your private chat\n"
+        "• <code>/samples</code> — choose whether to receive preview screenshots\n\n"
+        "🔎 <b>FIND & DOWNLOAD</b>\n"
+        "• <code>/search KEYWORD</code> — search the Javtiful catalogue\n"
+        "• Or send a Javtiful video URL directly in this chat.\n"
+        "• Your personal queue supports 1 active download and up to 5 waiting videos.\n\n"
+        "☁️ <b>FILE DELIVERY</b>\n"
+        "Every video is delivered through <b>your FileNext account</b>. The maximum supported file size is <b>2 GiB</b>; files are not split.\n\n"
+        "🛠 <b>ADMIN TOOLS</b>\n"
         "<code>/dl</code> · <code>/batch</code> · <code>/queue</code> · <code>/cancel</code> · <code>/retry</code>\n"
         "<code>/settings</code> · <code>/panel</code> · <code>/processes</code> · <code>/storage</code> · <code>/system</code>\n"
         "<code>/addkey</code> · <code>/keys</code> · <code>/delkey</code> · <code>/earnings</code>"
@@ -1293,7 +1292,13 @@ async def setkey_cmd(client, message):
     parts = (message.text or '').split(maxsplit=1)
     if len(parts) == 1:
         user_key_input_state.add(uid)
-        return await message.reply_text('Send your FileNext API key in your next message. I will validate and save it, then delete your key message. Send CANCEL to stop.')
+        return await message.reply_text(
+            "🔐 <b>Connect your FileNext account</b>\n\n"
+            "Send your FileNext API key in your next message. I'll validate it, save it to your account, "
+            "and try to delete the message containing the key for privacy.\n\n"
+            "Send <code>CANCEL</code> anytime to stop.",
+            parse_mode=ParseMode.HTML,
+        )
     return await save_user_key_from_message(message, parts[1].strip())
 
 
@@ -1309,11 +1314,20 @@ async def save_user_key_from_message(message, key: str):
     if not valid:
         user_key_input_state.add(uid)
         return await send_telegram_message(
-            message.chat.id, 'FileNext rejected that key. Send a valid key or CANCEL.'
+            message.chat.id,
+            "❌ <b>That API key wasn't accepted.</b>\n\n"
+            "Check the key in your FileNext account and send it again. "
+            "Send <code>CANCEL</code> to stop.",
+            parse_mode=ParseMode.HTML,
         )
     await asyncio.to_thread(set_user_api_key, queue, uid, key)
     user_key_input_state.discard(uid)
-    await send_telegram_message(message.chat.id, 'Your personal FileNext API key is connected.')
+    await send_telegram_message(
+        message.chat.id,
+        "✅ <b>FileNext connected!</b>\n\n"
+        "Your uploads will now be saved to your FileNext account. Send a video URL or use /search to get started.",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def render_user_channel_settings(client, target, uid: int, *, edit: bool = False):
@@ -1329,9 +1343,10 @@ async def render_user_channel_settings(client, target, uid: int, *, edit: bool =
             pass
     body = (
         "📢 <b>Channel publishing</b>\n\n"
-        f"Current channel: {channel_label}\n\n"
-        "Completed FileNext posts are always sent to your private chat. "
-        "When a channel is connected, the bot also publishes them there."
+        f"<b>Connected channel:</b> {channel_label}\n\n"
+        "Your completed FileNext link always arrives in this private chat. "
+        "Connect a channel to also publish the poster, title, and share link there.\n\n"
+        "<i>You can disconnect it whenever you like.</i>"
     )
     rows = [[InlineKeyboardButton(
         "➕ Connect / Change channel", callback_data="userchannel:connect"
@@ -1369,12 +1384,12 @@ async def setchannel_cmd(client, message):
 async def begin_user_channel_setup(target, uid: int, *, edit: bool = False):
     channel_setup_state.add(uid)
     body = (
-        "📢 <b>Connect your channel</b>\n\n"
-        "1. Add this bot to your Telegram channel as an administrator.\n"
-        "2. Give it permission to post messages.\n"
-        "3. Forward any post from that channel here.\n\n"
-        "I'll verify the channel and posting permission before saving it. "
-        "Your private chat will continue receiving a copy."
+        "📢 <b>Connect a Telegram channel</b>\n\n"
+        "1. Add TMJDLC to your channel as an administrator.\n"
+        "2. Enable its <b>Post Messages</b> permission.\n"
+        "3. Forward any post from that channel to this chat.\n\n"
+        "I'll verify that I can publish there before saving it. "
+        "Your private chat will continue receiving every completed link too."
     )
     markup = InlineKeyboardMarkup([[
         InlineKeyboardButton("✖ Cancel", callback_data="userchannel:cancel")
@@ -1456,19 +1471,19 @@ async def start_cmd(client, message):
         return
     body = (
         "👋 <b>Welcome to TMJDLC</b>\n"
-        "<i>Your Javtiful-to-FileNext link assistant.</i>\n\n"
-        "<blockquote>Send a Javtiful video URL or search by keyword. I'll handle the download and FileNext upload, then deliver your share link.</blockquote>\n\n"
-        "✨ <b>GET STARTED</b>\n"
-        "1. Connect your FileNext key with <code>/setkey</code>.\n"
-        "2. Send a Javtiful video URL, or use <code>/search KEYWORD</code>.\n"
-        "3. Receive your FileNext share link when processing finishes.\n\n"
-        "📋 <b>YOUR QUEUE</b>\n"
-        "• <b>1 active download</b> at a time.\n"
-        "• <b>Up to 5 waiting videos</b> in your personal queue.\n"
-        "• Waiting jobs start automatically when a slot opens.\n\n"
-        "📢 <b>OPTIONAL</b>\n"
-        "Use <code>/setchannel</code> to publish completed posts to your Telegram channel too.\n\n"
-        "<i>Need a hand? Send /help for commands and setup.</i>"
+        "<i>Your personal Javtiful → FileNext assistant.</i>\n\n"
+        "<blockquote>Find a video, send its link, and I'll take care of downloading it and uploading it to your FileNext account.</blockquote>\n\n"
+        "🚀 <b>GET STARTED IN 3 STEPS</b>\n"
+        "1. <b>Connect FileNext</b> — use <code>/setkey</code> to add your API key.\n"
+        "2. <b>Choose a video</b> — send a Javtiful URL or search with <code>/search</code>.\n"
+        "3. <b>Get your link</b> — I'll send your FileNext share link when the upload is ready.\n\n"
+        "📋 <b>YOUR PERSONAL QUEUE</b>\n"
+        "• 1 active download at a time.\n"
+        "• Up to 5 videos can wait in your queue.\n"
+        "• Waiting jobs are handled automatically.\n\n"
+        "📢 <b>SHARE TO YOUR CHANNEL</b>\n"
+        "Use <code>/setchannel</code> to publish completed links to your Telegram channel too.\n\n"
+        "<i>Tip: Open /help anytime for the command guide.</i>"
     )
     await message.reply_text(body, parse_mode=ParseMode.HTML)
 
@@ -1714,9 +1729,9 @@ async def queue_channel_batch(message, uid: int):
     waiting_jobs = await asyncio.to_thread(queue.queued_job_count_for_user, uid)
     if waiting_jobs >= 5:
         return await message.reply_text(
-            "💛 <b>Your queue is full!</b>\n\n"
-            "You've already added <b>5 videos</b> to your queue. "
-            "Please wait for some of them to finish downloading, then try again. ❤️",
+            "💛 <b>Your personal queue is full</b>\n\n"
+            "You already have <b>5 videos waiting</b>. Let a few finish first, then send your next video.\n\n"
+            "Your existing jobs are saved — no need to resend them. ❤️",
             parse_mode=ParseMode.HTML,
         )
     state = channel_state.get(uid)
@@ -2224,9 +2239,9 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
     waiting_jobs = await asyncio.to_thread(queue.queued_job_count_for_user, uid)
     if waiting_jobs >= 5:
         return await message.reply_text(
-            "💛 <b>Your queue is full!</b>\n\n"
-            "You've already added <b>5 videos</b> to your queue. "
-            "Please wait for some of them to finish downloading, then try again. ❤️",
+            "💛 <b>Your personal queue is full</b>\n\n"
+            "You already have <b>5 videos waiting</b>. Let a few finish first, then send your next video.\n\n"
+            "Your existing jobs are saved — no need to resend them. ❤️",
             parse_mode=ParseMode.HTML,
         )
     async with submission_lock:
@@ -2237,24 +2252,27 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
         user_active = await asyncio.to_thread(queue.active_job_count_for_user, uid)
         if user_active:
             return await message.reply_text(
-                "⏳ You already have one active task. Wait for it to finish before sending another URL."
+                "⏳ <b>You already have a download running.</b>\n\n"
+                "Please let it finish before starting another video. You can follow its progress in the active task message.",
+                parse_mode=ParseMode.HTML,
             )
         global_active = await asyncio.to_thread(queue.active_job_count)
         total_capacity = limit * 2
         if global_active >= total_capacity:
             return await message.reply_text(
-                f"⚠️ Both worker pools are at capacity ({limit} downloads + {limit} uploads). Please try again later."
+                f"⚠️ <b>The service is busy right now.</b>\n\n"
+                "All download and upload slots are occupied. Please try again in a little while.",
+                parse_mode=ParseMode.HTML,
             )
         display_title = video_title_from_url(url, match.group(1))
         status_body = (
-            "🚀 <b>DOWNLOAD REQUEST RECEIVED</b>\n"
+            "🚀 <b>YOUR DOWNLOAD IS IN THE QUEUE</b>\n"
             "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"🎬 <b>{html.escape(display_title)}</b>\n"
-            f"🆔 Video ID: <code>{html.escape(match.group(1))}</code>\n"
-            "🟡 Status: <b>Preparing download</b>\n"
-            "👤 Your active task: <b>1/1</b>\n"
-            "<code>━━━━━━━━━━━━━━━━━━━━</code>\n"
-            "Live progress will appear in this message."
+            f"🆔 Video: <code>{html.escape(match.group(1))}</code>\n"
+            "🟡 <b>Getting things ready…</b>\n\n"
+            "I'll update this message as your video downloads and uploads to FileNext.\n"
+            "<i>Use the button below if you need to cancel.</i>"
         )
         status = await message.reply_text(status_body, parse_mode=ParseMode.HTML)
         internal_video_id = f"{match.group(1)}-u{uid}-{uuid.uuid4().hex[:8]}"
@@ -2264,7 +2282,8 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
             status_message_id=status.message_id,
         )
         if not created:
-            await status.edit_text("⏭ <b>This video is already being processed.</b>",
+            await status.edit_text("ℹ️ <b>This video is already in progress.</b>\n\n"
+                "I found an existing job for this video, so I didn't add a duplicate.",
                                    parse_mode=ParseMode.HTML)
             return
         await status.edit_text(
@@ -2292,7 +2311,10 @@ async def text_handler(client, message):
         if VIDEO_ID.search(text) and urlparse(text).hostname in {"javtiful.com", "www.javtiful.com"}:
             return await queue_single_url(message, text)
         return await message.reply_text(
-            "Send a Javtiful video URL to start automatically. Set your FileNext key with /setkey. Channel publishing is optional with /setchannel."
+            "👋 <b>I'm ready when you are!</b>\n\n"
+            "Send a Javtiful video link to start, or use <code>/search KEYWORD</code> to find one.\n\n"
+            "First, connect your FileNext API key with /setkey. Channel publishing is optional — manage it with /setchannel.",
+            parse_mode=ParseMode.HTML,
         )
     if uid in filenext_key_input_state:
         if text.upper() in {"CANCEL", "/CANCEL"}:
