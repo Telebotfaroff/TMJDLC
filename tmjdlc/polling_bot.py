@@ -21,7 +21,7 @@ from telegram import BotCommand, InlineKeyboardButton, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.error import NetworkError, RetryAfter
 from telegram.ext import (
-    ApplicationBuilder, CallbackQueryHandler, CommandHandler, MessageHandler,
+    ApplicationBuilder, CallbackQueryHandler, CommandHandler, Defaults, MessageHandler,
     filters,
 )
 from telegram import InlineKeyboardMarkup as TelegramInlineKeyboardMarkup
