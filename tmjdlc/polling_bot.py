@@ -2048,6 +2048,7 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
         asyncio.to_thread(queue.get_setting, "upload_backlog_per_worker", str(MAX_PENDING_UPLOADS)),
         asyncio.to_thread(queue.get_setting, "background_download", "true"),
     )
+    configured_workers = configured_global_task_limit()
     upload_concurrency = parallel
     upload_backlog = max(0, min(2, int(upload_backlog or 0)))
     background_download = str(background_download).lower() in {"1", "true", "yes", "on"}
@@ -2055,15 +2056,16 @@ async def settings_cmd(client, message, check_access=True, *, edit=False, sectio
     if section == "workers":
         body = (
             "⚙️ <b>WORKERS & PERFORMANCE</b>\n\n"
-            f"⬇️ Download workers <b>{parallel}/{MAX_WORKERS}</b>\n"
-            f"☁️ FileNext upload workers <b>{parallel}/{MAX_WORKERS}</b>\n"
-            f"🎛 One global limit controls each pool\n"
+            f"⬇️ Download workers <b>{configured_workers}/{MAX_WORKERS} configured</b>\n"
+            f"☁️ FileNext upload workers <b>{configured_workers}/{MAX_UPLOAD_WORKERS} configured</b>\n"
+            f"🛡 Live safe capacity <b>{parallel} per pool</b> (RAM/disk limited)\n"
             f"📦 Ready buffer <b>{upload_backlog} per worker</b>\n"
-            f"🚀 Background pre-download <b>{'ON' if background_download else 'OFF'}</b>"
+            f"🚀 Background pre-download <b>{'ON' if background_download else 'OFF'}</b>\n\n"
+            "The configured limit is your target. Live capacity rises automatically when RAM and disk headroom allow."
         )
         rows = [
             [InlineKeyboardButton("− Global limit", callback_data="settings:workers:down"),
-             InlineKeyboardButton(f"Limit · {parallel}", callback_data="settings:workers:show"),
+             InlineKeyboardButton(f"Limit · {configured_workers}", callback_data="settings:workers:show"),
              InlineKeyboardButton("+ Global limit", callback_data="settings:workers:up")],
             [InlineKeyboardButton(f"Buffer {n}" + (" ✓" if upload_backlog == n else ""),
                                   callback_data=f"settings:backlog:{n}") for n in (0, 1, 2)],
