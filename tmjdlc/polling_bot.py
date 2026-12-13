@@ -43,7 +43,7 @@ DEVELOPER_KEY = os.getenv("FILENEXT_DEVELOPER_KEY", "").strip()
 ADMINS = {7367490186, 9241622805}  # Hardcoded bot administrators
 BACKUP_CHAT_ID = -1005669240169  # Private Telegram channel for SQLite backups
 BACKUP_INTERVAL_SECONDS = max(300, int(os.getenv("TMJDLC_BACKUP_INTERVAL_SECONDS", "300")))
-# Up to 40 download worker tasks are pre-created; live RAM/disk checks cap active jobs.
+# Up to 40 download worker tasks are pre-created; admin setting controls active jobs.
 MAX_WORKERS = 40
 MAX_UPLOAD_WORKERS = 40  # Upload slots follow the same admin-selected global limit.
 MAX_UPLOAD_FILE_BYTES = 2 * 1024 * 1024 * 1024  # FileNext-only branch: reject files above 2 GiB.
@@ -2178,34 +2178,29 @@ def configured_global_task_limit() -> int:
 
 
 def detect_global_task_limit() -> int:
-    """Apply RAM and disk safety caps to the admin-selected worker limit."""
-    gib = 1024 ** 3
-    available_ram = _available_ram_bytes()
-    free_disk = shutil.disk_usage(WORK).free
-    ram_slots = max(0, (available_ram - 2 * gib) // (2 * gib))
-    reserve_bytes = int(get_min_free_disk_gb() * gib)
-    disk_slots = max(0, (free_disk - reserve_bytes) // (2 * gib))
-    return int(max(0, min(configured_global_task_limit(), ram_slots, disk_slots)))
+    """Return the configured worker limit without RAM/disk-based concurrency caps."""
+    return configured_global_task_limit()
 
 
 async def resource_monitor_loop():
-    """Recalculate capacity periodically without interrupting active jobs."""
+    """Refresh the configured worker limit so settings changes apply live."""
     global parallel
     while True:
         try:
             detected = detect_global_task_limit()
             if detected != parallel:
                 log.info(
-                    "Dynamic global task limit changed | old=%s | new=%s | available_ram=%s | free_disk=%s",
-                    parallel, detected, _fmt_bytes(_available_ram_bytes()),
-                    _fmt_bytes(shutil.disk_usage(WORK).free),
+                    "Configured global task limit changed | old=%s | new=%s",
+                    parallel, detected,
                 )
                 parallel = detected
-            await asyncio.sleep(15)
+                async with condition:
+                    condition.notify_all()
+            await asyncio.sleep(5)
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("Could not refresh dynamic global task limit")
+            log.exception("Could not refresh configured global task limit")
             await asyncio.sleep(15)
 
 
@@ -2252,8 +2247,7 @@ async def queue_single_url(message, url: str, requested_by: int | None = None):
     async with submission_lock:
         limit = detect_global_task_limit()
         parallel = max(0, min(MAX_WORKERS, limit))
-        # Requests remain durable in the queue even while safety checks reduce
-        # the current worker capacity to zero; workers resume when capacity returns.
+        # Worker concurrency follows the admin-configured global limit.
         user_active = await asyncio.to_thread(queue.active_job_count_for_user, uid)
         if user_active:
             return await message.reply_text(
@@ -3276,8 +3270,6 @@ async def on_start(application):
         await asyncio.to_thread(queue.set_setting, "background_download", "true")
     global parallel
     parallel = detect_global_task_limit()
-    if parallel <= 0:
-        log.warning("Dynamic global task limit is zero; downloads will pause until RAM/storage headroom returns.")
     progress_notifications_enabled = True
     orphaned = await asyncio.to_thread(queue.recover_orphaned_jobs, 90)
     recovered = await asyncio.to_thread(queue.recover_expired)
