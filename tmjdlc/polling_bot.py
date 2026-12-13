@@ -165,32 +165,57 @@ TELEGRAM_SEND_INTERVAL_SECONDS = max(
 )
 
 
+def _flood_wait_seconds(exc: RetryAfter) -> float:
+    """Normalize python-telegram-bot RetryAfter values across library versions."""
+    value = getattr(exc, "retry_after", 1)
+    if hasattr(value, "total_seconds"):
+        value = value.total_seconds()
+    try:
+        return max(1.0, float(value))
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+
+
+def _flood_wait_cooldown_seconds(exc: RetryAfter) -> float:
+    """Return Telegram's requested wait plus a safety buffer (minimum 100 seconds)."""
+    return max(100.0, _flood_wait_seconds(exc) + 60.0)
+
+
 def _defer_telegram_notifications(exc: RetryAfter, operation: str) -> None:
-    """Open one shared cooldown after Telegram rate-limits a notification request."""
+    """Pause Telegram-facing bot work for the server wait plus a 60s safety buffer."""
     global _telegram_send_blocked_until
-    wait_seconds = max(1, int(getattr(exc, "retry_after", 1)))
+    server_wait = _flood_wait_seconds(exc)
+    cooldown = _flood_wait_cooldown_seconds(exc)
     _telegram_send_blocked_until = max(
-        _telegram_send_blocked_until, time.monotonic() + wait_seconds + 1
+        _telegram_send_blocked_until, time.monotonic() + cooldown
     )
     log.warning(
-        "Telegram %s RetryAfter; suppressing new notifications for %ss. "
-        "Download/upload workers will continue.",
-        operation, wait_seconds,
+        "Telegram %s FloodWait | server_wait=%.1fs | global Telegram pause=%.1fs. "
+        "Commands and Telegram notifications will resume automatically; "
+        "download/FileNext upload workers continue.",
+        operation, server_wait, cooldown,
     )
+
+
+async def _wait_for_telegram_cooldown() -> None:
+    """Hold Telegram-facing work until the shared FloodWait safety pause expires."""
+    while True:
+        remaining = _telegram_send_blocked_until - time.monotonic()
+        if remaining <= 0:
+            return
+        log.info("Telegram FloodWait safety pause active | remaining=%.1fs", remaining)
+        await asyncio.sleep(min(remaining, 5.0))
 
 
 async def send_telegram_message(*args, **kwargs):
-    """Rate-limit outgoing bot messages and suppress sends during Telegram RetryAfter."""
+    """Rate-limit outgoing messages and wait out a shared Telegram FloodWait pause."""
     global _telegram_send_last_at
     async with _telegram_send_lock:
-        now = time.monotonic()
-        if now < _telegram_send_blocked_until:
-            return None
-        delay = TELEGRAM_SEND_INTERVAL_SECONDS - (now - _telegram_send_last_at)
+        await _wait_for_telegram_cooldown()
+        delay = TELEGRAM_SEND_INTERVAL_SECONDS - (time.monotonic() - _telegram_send_last_at)
         if delay > 0:
             await asyncio.sleep(delay)
-        if time.monotonic() < _telegram_send_blocked_until:
-            return None
+        await _wait_for_telegram_cooldown()
         try:
             message = await _raw_app_send_message(*args, **kwargs)
             _telegram_send_last_at = time.monotonic()
@@ -206,14 +231,11 @@ async def edit_telegram_message(chat_id: int, message_id: int, text: str, **kwar
     """Rate-limit and retry idempotent status edits after transient network failures."""
     global _telegram_send_last_at
     async with _telegram_send_lock:
-        now = time.monotonic()
-        if now < _telegram_send_blocked_until:
-            return None
-        delay = TELEGRAM_SEND_INTERVAL_SECONDS - (now - _telegram_send_last_at)
+        await _wait_for_telegram_cooldown()
+        delay = TELEGRAM_SEND_INTERVAL_SECONDS - (time.monotonic() - _telegram_send_last_at)
         if delay > 0:
             await asyncio.sleep(delay)
-        if time.monotonic() < _telegram_send_blocked_until:
-            return None
+        await _wait_for_telegram_cooldown()
 
         for attempt in range(3):
             try:
@@ -3455,18 +3477,23 @@ async def on_stop(application):
 async def _dispatch_message(handler, update, context):
     message = update.effective_message
     if message:
+        await _wait_for_telegram_cooldown()
         await handler(context.bot, message)
 
 
 async def _dispatch_callback(update, context):
     if update.callback_query:
+        await _wait_for_telegram_cooldown()
         await callback_handler(context.bot, update.callback_query)
 
 
 async def telegram_application_error_handler(update, context):
     """Keep transient Bot API polling failures visible without noisy tracebacks."""
     error = context.error
-    if isinstance(error, (NetworkError, RetryAfter)):
+    if isinstance(error, RetryAfter):
+        _defer_telegram_notifications(error, "API")
+        return
+    if isinstance(error, NetworkError):
         log.warning(
             "Telegram polling/network interruption; polling will retry automatically: %s",
             error,

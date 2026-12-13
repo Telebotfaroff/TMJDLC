@@ -123,3 +123,13 @@ def test_activity_user_label_escapes_names_and_includes_username():
     assert 'tg://user?id=12345' in label
     assert "A&amp;B User" in label
     assert "@sample_user" in label
+
+def test_flood_wait_cooldown_adds_safety_buffer():
+    from types import SimpleNamespace
+
+    assert polling_bot._flood_wait_cooldown_seconds(
+        SimpleNamespace(retry_after=40)
+    ) == 100
+    assert polling_bot._flood_wait_cooldown_seconds(
+        SimpleNamespace(retry_after=120)
+    ) == 180
